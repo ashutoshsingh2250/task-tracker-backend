@@ -48,6 +48,15 @@ export class PrismaService implements OnModuleDestroy {
     return runInTenant(this.client, tenantId, fn);
   }
 
+  /**
+   * Resolves an active tenant's slug before any tenant context exists, through the SECURITY DEFINER
+   * function tenant_id_for_slug (migration auth). Returns only the id, or null.
+   */
+  async tenantIdForSlug(slug: string): Promise<string | null> {
+    const rows = await this.client.$queryRaw<{ id: string | null }[]>`SELECT public.tenant_id_for_slug(${slug}) AS id`;
+    return rows[0]?.id ?? null;
+  }
+
   async onModuleDestroy(): Promise<void> {
     await this.client.$disconnect();
   }

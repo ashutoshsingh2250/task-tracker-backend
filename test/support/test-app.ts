@@ -1,0 +1,230 @@
+import type { DynamicModule, Provider, Type } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import request from 'supertest';
+import type { App } from 'supertest/types.js';
+import { expect, inject } from 'vitest';
+import { AppModule } from '../../src/app.module.js';
+import { AuthRepository } from '../../src/auth/auth.repository.js';
+import { KeyedHasher } from '../../src/auth/keyed-hash.js';
+import type { SecurityNoticeMessage } from '../../src/auth/notice/security-notice-messages.js';
+import {
+  SecurityNoticeDispatcher,
+  type SecurityNoticeJob,
+  type SecurityNoticeSender,
+  SecurityNoticeService,
+} from '../../src/auth/notice/security-notice.js';
+import { OtpDeliveryService, OtpDispatcher, type OtpDeliveryJob } from '../../src/auth/otp/otp-delivery.js';
+import type { OtpMessage, OtpSender } from '../../src/auth/otp/otp-sender.js';
+import { DEV_SESSION_COOKIE, SESSION_COOKIE } from '../../src/auth/session-cookie.js';
+import { API_PREFIX, configureApp } from '../../src/bootstrap.js';
+import { Clock } from '../../src/common/clock.js';
+import { type Env, parseEnv } from '../../src/config/env.js';
+import type { Secrets } from '../../src/config/secrets.js';
+import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { AttemptLimiter } from '../../src/rate-limit/attempt-limiter.js';
+
+export const TEST_ORIGIN = 'http://app.test';
+
+export function testEnv(overrides: Record<string, string> = {}): Env {
+  return parseEnv({
+    NODE_ENV: 'test',
+    APP_BASE_URL: TEST_ORIGIN,
+    PORT: '4000',
+    LOG_LEVEL: 'silent',
+    DATABASE_URL: inject('databaseUrls').app,
+    REDIS_URL: inject('redisUrl'),
+    SESSION_SECRET_FILE: 'unused-in-tests',
+    MFA_ENCRYPTION_KEY_FILE: 'unused-in-tests',
+    SMTP_HOST: 'localhost',
+    SMTP_PORT: '1025',
+    SMTP_FROM: 'no-reply@example.test',
+    ...overrides,
+  });
+}
+
+export function testSecrets(): Secrets {
+  return { sessionSecret: randomBytes(32), mfaEncryptionKey: randomBytes(32) };
+}
+
+/** Starts at the real time, so database defaults and the app agree, and moves only when told. */
+export class FakeClock extends Clock {
+  private current = Date.now();
+
+  now(): Date {
+    return new Date(this.current);
+  }
+
+  advance(ms: number): void {
+    this.current += ms;
+  }
+}
+
+/** Captures the codes the worker would send, as the email sender would see them. */
+export class OtpInbox implements OtpSender {
+  readonly channel = 'EMAIL' as const;
+  readonly sent: { recipient: string; message: OtpMessage }[] = [];
+
+  send(recipient: string, message: OtpMessage): Promise<void> {
+    this.sent.push({ recipient, message });
+    return Promise.resolve();
+  }
+
+  latestCodeFor(recipient: string): string | undefined {
+    return this.sent.findLast((s) => s.recipient === recipient)?.message.code;
+  }
+}
+
+/** Captures security notices as the email sender would see them. */
+export class NoticeInbox implements SecurityNoticeSender {
+  readonly sent: { recipient: string; message: SecurityNoticeMessage }[] = [];
+
+  send(recipient: string, message: SecurityNoticeMessage): Promise<void> {
+    this.sent.push({ recipient, message });
+    return Promise.resolve();
+  }
+}
+
+class InlineSecurityNoticeDispatcher extends SecurityNoticeDispatcher {
+  constructor(private readonly notices: SecurityNoticeService) {
+    super();
+  }
+
+  dispatch(job: SecurityNoticeJob): Promise<void> {
+    return this.notices.deliver(job);
+  }
+}
+
+/** Runs the worker's delivery step inline, instead of through BullMQ. */
+class InlineOtpDispatcher extends OtpDispatcher {
+  constructor(private readonly delivery: OtpDeliveryService) {
+    super();
+  }
+
+  dispatch(job: OtpDeliveryJob): Promise<void> {
+    return this.delivery.deliver(job);
+  }
+}
+
+export interface TestAppOptions {
+  /** Turns off the per-account and per-IP attempt limits, for tests that need more than 5 failures. */
+  attemptLimits?: boolean;
+  imports?: (Type | DynamicModule)[];
+  controllers?: Type[];
+  providers?: Provider[];
+  env?: Record<string, string>;
+  /** Share secrets between apps, so a session one app created is valid in the other. */
+  secrets?: Secrets;
+}
+
+export interface TestApp {
+  app: NestExpressApplication;
+  server: App;
+  clock: FakeClock;
+  inbox: OtpInbox;
+  notices: NoticeInbox;
+  secrets: Secrets;
+  close(): Promise<void>;
+}
+
+export async function createTestApp(options: TestAppOptions = {}): Promise<TestApp> {
+  const clock = new FakeClock();
+  const inbox = new OtpInbox();
+  const notices = new NoticeInbox();
+  const secrets = options.secrets ?? testSecrets();
+  const builder = Test.createTestingModule({
+    imports: [
+      AppModule.forRoot(testEnv(options.env), secrets, { rateLimitKeyPrefix: `tt-test:${randomUUID()}:` }),
+      ...(options.imports ?? []),
+    ],
+    controllers: options.controllers ?? [],
+    providers: options.providers ?? [],
+  })
+    .overrideProvider(Clock)
+    .useValue(clock)
+    .overrideProvider(OtpDispatcher)
+    .useFactory({
+      inject: [PrismaService, AuthRepository, KeyedHasher],
+      factory: (prisma: PrismaService, repo: AuthRepository, hasher: KeyedHasher) =>
+        new InlineOtpDispatcher(new OtpDeliveryService(prisma, repo, hasher, clock, [inbox])),
+    })
+    .overrideProvider(SecurityNoticeDispatcher)
+    .useFactory({
+      inject: [PrismaService, AuthRepository],
+      factory: (prisma: PrismaService, repo: AuthRepository) =>
+        new InlineSecurityNoticeDispatcher(new SecurityNoticeService(prisma, repo, notices)),
+    });
+  if (options.attemptLimits === false) {
+    builder.overrideProvider(AttemptLimiter).useValue({ consume: () => Promise.resolve(), refund: () => Promise.resolve() });
+  }
+  const moduleRef = await builder.compile();
+  const app = moduleRef.createNestApplication<NestExpressApplication>({ bufferLogs: true });
+  configureApp(app);
+  await app.init();
+  return { app, server: app.getHttpServer() as App, clock, inbox, notices, secrets, close: () => app.close() };
+}
+
+/**
+ * An address from the benchmarking range 198.18.0.0/15: not loopback, link-local, or private, so the
+ * trusted-proxy rules treat it as the client. Large enough that tests in one app rarely share an IP bucket.
+ */
+export function randomClientIp(): string {
+  return `198.${randomInt(18, 20)}.${randomInt(0, 256)}.${randomInt(1, 255)}`;
+}
+
+/** A request from the app's own origin, as a browser on APP_BASE_URL sends it. */
+export function apiPost(server: App, path: string, ip = randomClientIp()) {
+  return request(server).post(`/${API_PREFIX}${path}`).set('Origin', TEST_ORIGIN).set('X-Forwarded-For', ip);
+}
+
+export function apiGet(server: App, path: string, ip = randomClientIp()) {
+  return request(server).get(`/${API_PREFIX}${path}`).set('X-Forwarded-For', ip);
+}
+
+export function apiPatch(server: App, path: string, ip = randomClientIp()) {
+  return request(server).patch(`/${API_PREFIX}${path}`).set('Origin', TEST_ORIGIN).set('X-Forwarded-For', ip);
+}
+
+export function apiDelete(server: App, path: string, ip = randomClientIp()) {
+  return request(server).delete(`/${API_PREFIX}${path}`).set('Origin', TEST_ORIGIN).set('X-Forwarded-For', ip);
+}
+
+/** Any method, for tests that walk the route table. */
+export function apiRequest(server: App, method: 'get' | 'post' | 'put' | 'patch' | 'delete', path: string) {
+  const req = request(server)[method](`/${API_PREFIX}${path}`).set('X-Forwarded-For', randomClientIp());
+  return method === 'get' ? req : req.set('Origin', TEST_ORIGIN);
+}
+
+/** Supertest types bodies as any. Tests name the shape they expect. */
+export function bodyOf<T>(response: request.Response): T {
+  return response.body as T;
+}
+
+export interface Problem {
+  type: string;
+  title: string;
+  status: number;
+  detail?: string;
+  instance: string;
+  errors?: { field: string; messages: string[] }[];
+}
+
+/** The Problem Details body without requestId, which differs on every request. */
+export function problemOf(response: request.Response): Problem {
+  const { requestId, ...problem } = bodyOf<Problem & { requestId?: string }>(response);
+  expect(typeof requestId).toBe('string');
+  return problem;
+}
+
+/** The session cookie's name, its Set-Cookie line, and the Cookie header that sends it back. */
+export function sessionCookieFrom(response: request.Response): { name: string; setCookie: string; header: string } {
+  const lines = ([] as string[]).concat(response.headers['set-cookie'] ?? []);
+  for (const name of [SESSION_COOKIE, DEV_SESSION_COOKIE]) {
+    const setCookie = lines.find((line) => line.startsWith(`${name}=`));
+    if (setCookie) {
+      return { name, setCookie, header: setCookie.split(';')[0] };
+    }
+  }
+  throw new Error('Response has no session cookie');
+}

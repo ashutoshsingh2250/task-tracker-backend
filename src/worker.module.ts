@@ -1,17 +1,62 @@
 import { BullModule } from '@nestjs/bullmq';
 import { type DynamicModule, Module } from '@nestjs/common';
 import { LoggerModule } from 'nestjs-pino';
+import { AuthRepository } from './auth/auth.repository.js';
+import { KeyedHasher } from './auth/keyed-hash.js';
+import {
+  EmailSecurityNoticeSender,
+  SECURITY_NOTICE_QUEUE,
+  SECURITY_NOTICE_SENDER,
+  SecurityNoticeService,
+} from './auth/notice/security-notice.js';
+import { SecurityNoticeProcessor } from './auth/notice/security-notice.processor.js';
+import { createSmtpTransport, EmailOtpSender } from './auth/otp/email-otp-sender.js';
+import { OTP_DELIVERY_QUEUE, OtpDeliveryService } from './auth/otp/otp-delivery.js';
+import { OtpDeliveryProcessor } from './auth/otp/otp-delivery.processor.js';
+import { OTP_SENDERS, type OtpSender } from './auth/otp/otp-sender.js';
+import { Clock, SystemClock } from './common/clock.js';
 import { loggerParams } from './common/logger.js';
+import { ConfigModule } from './config/config.module.js';
 import type { Env } from './config/env.js';
+import type { Secrets } from './config/secrets.js';
+import { PrismaModule } from './prisma/prisma.module.js';
+
+const SMTP_TRANSPORT = Symbol('SMTP_TRANSPORT');
 
 @Module({})
 export class WorkerModule {
-  static forRoot(env: Env): DynamicModule {
+  static forRoot(env: Env, secrets: Secrets): DynamicModule {
     return {
       module: WorkerModule,
       imports: [
         LoggerModule.forRoot(loggerParams(env)),
+        ConfigModule.forRoot(env, secrets),
         BullModule.forRoot({ connection: { url: env.REDIS_URL } }),
+        BullModule.registerQueue({ name: OTP_DELIVERY_QUEUE }, { name: SECURITY_NOTICE_QUEUE }),
+        PrismaModule.forRoot(env.DATABASE_URL),
+      ],
+      providers: [
+        { provide: Clock, useClass: SystemClock },
+        { provide: SMTP_TRANSPORT, useFactory: () => createSmtpTransport(env, secrets) },
+        // Email only in Phase 1. An SmsOtpSender joins this list when an SMS provider is chosen.
+        {
+          provide: OTP_SENDERS,
+          inject: [SMTP_TRANSPORT],
+          useFactory: (transport: ReturnType<typeof createSmtpTransport>): OtpSender[] => [
+            new EmailOtpSender(transport, env.SMTP_FROM),
+          ],
+        },
+        {
+          provide: SECURITY_NOTICE_SENDER,
+          inject: [SMTP_TRANSPORT],
+          useFactory: (transport: ReturnType<typeof createSmtpTransport>) => new EmailSecurityNoticeSender(transport, env.SMTP_FROM),
+        },
+        AuthRepository,
+        KeyedHasher,
+        OtpDeliveryService,
+        OtpDeliveryProcessor,
+        SecurityNoticeService,
+        SecurityNoticeProcessor,
       ],
     };
   }
