@@ -1,3 +1,9 @@
+// Phase 1 data model (PROJECT_SPEC.md Section 6).
+// Every model except Tenant is tenant-scoped: it has tenantId, a tenant relation, an index that starts
+// with tenantId, and the tenant_isolation RLS policy (migration row_level_security).
+// Punch and AuditLog are append-only, so they have createdAt and no updatedAt.
+// Table names are snake_case plurals; column names keep the Prisma field names ("tenantId").
+
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -5,4 +11,854 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+// ---------------------------------------------------------------- enums
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum UserStatus {
+  INVITED
+  ACTIVE
+  DEACTIVATED
+}
+
+enum RoleScope {
+  TENANT
+  LEGAL_ENTITY
+  SITE
+  TEAM
+  SELF
+}
+
+enum OutsideFencePolicy {
+  BLOCK
+  FLAG
+  ALLOW
+}
+
+enum Weekday {
+  MON
+  TUE
+  WED
+  THU
+  FRI
+  SAT
+  SUN
+}
+
+enum PunchType {
+  IN
+  OUT
+}
+
+enum PunchStatus {
+  ACCEPTED
+  FLAGGED
+  REJECTED
+}
+
+enum PunchSource {
+  WEB
+  IOS
+  ANDROID
+  API
+  REGULARIZATION
+}
+
+enum PunchFlag {
+  LOW_ACCURACY
+  OUTSIDE_GEOFENCE
+  CLOCK_SKEW
+  IMPOSSIBLE_TRAVEL
+  STATIC_LOCATION
+  MOCK_SUSPECTED
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LEAVE
+  HOLIDAY
+  WEEKOFF
+  INCOMPLETE
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum LeaveAccrual {
+  MONTHLY
+  YEARLY
+  ON_JOIN
+}
+
+enum LeaveApprovalStage {
+  MANAGER
+  HR
+}
+
+enum DayPart {
+  FULL
+  FIRST_HALF
+  SECOND_HALF
+}
+
+enum TaskStatusCategory {
+  TODO
+  IN_PROGRESS
+  REVIEW
+  DONE
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TaskActivityType {
+  CREATED
+  UPDATED
+  STATUS_CHANGED
+  ASSIGNED
+  COMMENTED
+  ATTACHMENT_ADDED
+  ATTACHMENT_REMOVED
+  ARCHIVED
+  RESTORED
+}
+
+enum TimeEntryStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  PUSH
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+enum ActorType {
+  USER
+  SYSTEM
+  API_KEY
+}
+
+// ---------------------------------------------------------------- tenant and organization
+
+model Tenant {
+  id        String       @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String       @unique
+  timezone  String // IANA, default timezone for the tenant
+  settings  Json
+  status    TenantStatus @default(ACTIVE)
+  createdAt DateTime     @default(now()) @db.Timestamptz
+  updatedAt DateTime     @updatedAt @db.Timestamptz
+
+  legalEntities          LegalEntity[]
+  sites                  Site[]
+  geofences              Geofence[]
+  departments            Department[]
+  teams                  Team[]
+  users                  User[]
+  roles                  Role[]
+  rolePermissions        RolePermission[]
+  roleAssignments        RoleAssignment[]
+  shifts                 Shift[]
+  shiftAssignments       ShiftAssignment[]
+  holidays               Holiday[]
+  punches                Punch[]
+  attendanceDays         AttendanceDay[]
+  regularizationRequests RegularizationRequest[]
+  leaveTypes             LeaveType[]
+  leaveBalances          LeaveBalance[]
+  leaveRequests          LeaveRequest[]
+  taskStatuses           TaskStatus[]
+  tasks                  Task[]
+  taskComments           TaskComment[]
+  taskAttachments        TaskAttachment[]
+  taskWatchers           TaskWatcher[]
+  taskActivities         TaskActivity[]
+  timeEntries            TimeEntry[]
+  notifications          Notification[]
+  sessions               Session[]
+  pushSubscriptions      PushSubscription[]
+  auditLogs              AuditLog[]
+
+  @@map("tenants")
+}
+
+model LegalEntity {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  name      String
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  sites  Site[]
+
+  @@unique([tenantId, name])
+  @@map("legal_entities")
+}
+
+model Site {
+  id                 String              @id @default(uuid()) @db.Uuid
+  tenantId           String              @db.Uuid
+  legalEntityId      String?             @db.Uuid
+  name               String
+  address            String?
+  timezone           String // IANA; work dates are computed in this timezone
+  outsideFencePolicy OutsideFencePolicy? // null: use the tenant default
+  createdAt          DateTime            @default(now()) @db.Timestamptz
+  updatedAt          DateTime            @updatedAt @db.Timestamptz
+
+  tenant      Tenant       @relation(fields: [tenantId], references: [id])
+  legalEntity LegalEntity? @relation(fields: [legalEntityId], references: [id])
+  geofences   Geofence[]
+  users       User[]
+  holidays    Holiday[]
+
+  @@index([tenantId])
+  @@index([tenantId, legalEntityId])
+  @@map("sites")
+}
+
+model Geofence {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  siteId    String   @db.Uuid
+  name      String
+  centerLat Decimal  @db.Decimal(9, 6)
+  centerLng Decimal  @db.Decimal(9, 6)
+  radiusM   Int      @default(100)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  site    Site    @relation(fields: [siteId], references: [id])
+  punches Punch[]
+
+  @@index([tenantId, siteId])
+  @@map("geofences")
+}
+
+model Department {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  name      String
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  teams  Team[]
+  users  User[]
+
+  @@unique([tenantId, name])
+  @@map("departments")
+}
+
+model Team {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  departmentId String?  @db.Uuid
+  name         String
+  createdAt    DateTime @default(now()) @db.Timestamptz
+  updatedAt    DateTime @updatedAt @db.Timestamptz
+
+  tenant     Tenant      @relation(fields: [tenantId], references: [id])
+  department Department? @relation(fields: [departmentId], references: [id])
+  users      User[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId, departmentId])
+  @@map("teams")
+}
+
+// ---------------------------------------------------------------- users and access
+
+model User {
+  id                String     @id @default(uuid()) @db.Uuid
+  tenantId          String     @db.Uuid
+  email             String
+  phone             String?
+  name              String
+  employeeCode      String?
+  status            UserStatus @default(INVITED)
+  locale            String     @default("en")
+  timezone          String?
+  siteId            String?    @db.Uuid
+  departmentId      String?    @db.Uuid
+  teamId            String?    @db.Uuid
+  managerId         String?    @db.Uuid
+  passwordHash      String?
+  failedLoginCount  Int        @default(0)
+  lockedAt          DateTime?  @db.Timestamptz
+  mfaSecretEnc      Bytes? // encrypted at the application layer
+  mfaEnabledAt      DateTime?  @db.Timestamptz
+  consentVersion    String?
+  consentAt         DateTime?  @db.Timestamptz
+  notificationPrefs Json       @default("{}") // per-channel opt-outs; security notices ignore them
+  createdAt         DateTime   @default(now()) @db.Timestamptz
+  updatedAt         DateTime   @updatedAt @db.Timestamptz
+
+  tenant     Tenant      @relation(fields: [tenantId], references: [id])
+  site       Site?       @relation(fields: [siteId], references: [id])
+  department Department? @relation(fields: [departmentId], references: [id])
+  team       Team?       @relation(fields: [teamId], references: [id])
+  manager    User?       @relation("reporting", fields: [managerId], references: [id])
+  reports    User[]      @relation("reporting")
+
+  roleAssignments        RoleAssignment[]
+  shiftAssignments       ShiftAssignment[]
+  punches                Punch[]
+  attendanceDays         AttendanceDay[]
+  regularizationRequests RegularizationRequest[] @relation("regularizationRequester")
+  regularizationReviews  RegularizationRequest[] @relation("regularizationReviewer")
+  leaveBalances          LeaveBalance[]
+  leaveRequests          LeaveRequest[]          @relation("leaveRequester")
+  leaveDecisions         LeaveRequest[]          @relation("leaveDecider")
+  assignedTasks          Task[]                  @relation("taskAssignee")
+  createdTasks           Task[]                  @relation("taskCreator")
+  taskComments           TaskComment[]
+  taskAttachments        TaskAttachment[]
+  taskWatches            TaskWatcher[]
+  taskActivities         TaskActivity[]
+  timeEntries            TimeEntry[]             @relation("timeEntryOwner")
+  timeEntryApprovals     TimeEntry[]             @relation("timeEntryApprover")
+  notifications          Notification[]
+  sessions               Session[]
+  pushSubscriptions      PushSubscription[]
+
+  @@unique([tenantId, email])
+  @@unique([tenantId, phone])
+  @@unique([tenantId, employeeCode])
+  @@index([tenantId, managerId])
+  @@index([tenantId, siteId])
+  @@index([tenantId, teamId])
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  name        String
+  description String?
+  isSystem    Boolean  @default(false) // seeded per tenant (Section 7.1); copies can be edited
+  createdAt   DateTime @default(now()) @db.Timestamptz
+  updatedAt   DateTime @updatedAt @db.Timestamptz
+
+  tenant      Tenant           @relation(fields: [tenantId], references: [id])
+  permissions RolePermission[]
+  assignments RoleAssignment[]
+
+  @@unique([tenantId, name])
+  @@map("roles")
+}
+
+model RolePermission {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @db.Uuid
+  roleId     String   @db.Uuid
+  permission String // resource:action key (Section 7.2), validated in code
+  createdAt  DateTime @default(now()) @db.Timestamptz
+  updatedAt  DateTime @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permission])
+  @@index([tenantId, roleId])
+  @@map("role_permissions")
+}
+
+model RoleAssignment {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  userId    String    @db.Uuid
+  roleId    String    @db.Uuid
+  scope     RoleScope
+  scopeId   String?   @db.Uuid // legal entity, site, or team id; null for TENANT and SELF
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  updatedAt DateTime  @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+  role   Role   @relation(fields: [roleId], references: [id])
+
+  @@index([tenantId, userId])
+  @@index([tenantId, roleId])
+  @@map("role_assignments")
+}
+
+model Session {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @db.Uuid
+  userId        String    @db.Uuid
+  tokenHash     String    @unique // hash of the opaque cookie token; the token is never stored
+  ip            String?
+  userAgent     String?
+  mfaVerifiedAt DateTime? @db.Timestamptz
+  lastSeenAt    DateTime  @default(now()) @db.Timestamptz // idle timeout
+  expiresAt     DateTime  @db.Timestamptz // absolute timeout
+  revokedAt     DateTime? @db.Timestamptz
+  createdAt     DateTime  @default(now()) @db.Timestamptz
+  updatedAt     DateTime  @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, userId])
+  @@map("sessions")
+}
+
+// ---------------------------------------------------------------- attendance
+
+model Shift {
+  id                       String    @id @default(uuid()) @db.Uuid
+  tenantId                 String    @db.Uuid
+  name                     String
+  startMinute              Int // minutes after local midnight, 0-1439
+  endMinute                Int // less than startMinute for a night shift
+  breakMinutes             Int       @default(0)
+  graceMinutes             Int       @default(0)
+  overtimeThresholdMinutes Int       @default(0)
+  weeklyOff                Weekday[]
+  createdAt                DateTime  @default(now()) @db.Timestamptz
+  updatedAt                DateTime  @updatedAt @db.Timestamptz
+
+  tenant      Tenant            @relation(fields: [tenantId], references: [id])
+  assignments ShiftAssignment[]
+
+  @@unique([tenantId, name])
+  @@map("shifts")
+}
+
+model ShiftAssignment {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  userId    String    @db.Uuid
+  shiftId   String    @db.Uuid
+  startDate DateTime  @db.Date
+  endDate   DateTime? @db.Date // null: open-ended
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  updatedAt DateTime  @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+  shift  Shift  @relation(fields: [shiftId], references: [id])
+
+  @@index([tenantId, userId, startDate])
+  @@map("shift_assignments")
+}
+
+model Holiday {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  siteId    String?  @db.Uuid // null: applies to every site
+  name      String
+  date      DateTime @db.Date
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  site   Site?  @relation(fields: [siteId], references: [id])
+
+  @@index([tenantId, date])
+  @@map("holidays")
+}
+
+model Punch {
+  id             String      @id @default(uuid()) @db.Uuid
+  tenantId       String      @db.Uuid
+  userId         String      @db.Uuid
+  type           PunchType
+  serverTime     DateTime    @default(now()) @db.Timestamptz
+  clientTime     DateTime?   @db.Timestamptz
+  lat            Decimal     @db.Decimal(9, 6)
+  lng            Decimal     @db.Decimal(9, 6)
+  accuracyM      Float?
+  geofenceId     String?     @db.Uuid
+  withinGeofence Boolean
+  deviceId       String?
+  ip             String?
+  userAgent      String?
+  status         PunchStatus
+  flags          PunchFlag[]
+  idempotencyKey String?
+  source         PunchSource
+  selfieKey      String?
+  createdAt      DateTime    @default(now()) @db.Timestamptz // append-only: no updatedAt
+
+  tenant         Tenant                 @relation(fields: [tenantId], references: [id])
+  user           User                   @relation(fields: [userId], references: [id])
+  geofence       Geofence?              @relation(fields: [geofenceId], references: [id])
+  regularization RegularizationRequest?
+
+  @@unique([userId, idempotencyKey])
+  @@index([tenantId, userId, serverTime])
+  @@map("punches")
+}
+
+model AttendanceDay {
+  id              String           @id @default(uuid()) @db.Uuid
+  tenantId        String           @db.Uuid
+  userId          String           @db.Uuid
+  workDate        DateTime         @db.Date // computed in the site's timezone
+  firstIn         DateTime?        @db.Timestamptz
+  lastOut         DateTime?        @db.Timestamptz
+  workedMinutes   Int              @default(0)
+  lateMinutes     Int              @default(0)
+  earlyOutMinutes Int              @default(0)
+  overtimeMinutes Int              @default(0)
+  status          AttendanceStatus
+  computedAt      DateTime         @db.Timestamptz
+  createdAt       DateTime         @default(now()) @db.Timestamptz
+  updatedAt       DateTime         @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@unique([userId, workDate])
+  @@index([tenantId, workDate])
+  @@map("attendance_days")
+}
+
+model RegularizationRequest {
+  id            String         @id @default(uuid()) @db.Uuid
+  tenantId      String         @db.Uuid
+  userId        String         @db.Uuid
+  workDate      DateTime       @db.Date
+  punchType     PunchType
+  requestedTime DateTime       @db.Timestamptz
+  reason        String
+  status        ApprovalStatus @default(PENDING)
+  reviewerId    String?        @db.Uuid
+  reviewedAt    DateTime?      @db.Timestamptz
+  reviewNote    String?
+  punchId       String?        @unique @db.Uuid // the REGULARIZATION punch created on approval
+  createdAt     DateTime       @default(now()) @db.Timestamptz
+  updatedAt     DateTime       @updatedAt @db.Timestamptz
+
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+  user     User   @relation("regularizationRequester", fields: [userId], references: [id])
+  reviewer User?  @relation("regularizationReviewer", fields: [reviewerId], references: [id])
+  punch    Punch? @relation(fields: [punchId], references: [id])
+
+  @@index([tenantId, userId, workDate])
+  @@index([tenantId, status])
+  @@map("regularization_requests")
+}
+
+// ---------------------------------------------------------------- leave
+
+model LeaveType {
+  id                 String       @id @default(uuid()) @db.Uuid
+  tenantId           String       @db.Uuid
+  name               String
+  code               String
+  accrual            LeaveAccrual
+  accrualDays        Decimal      @db.Decimal(5, 2) // days credited per accrual period
+  allowHalfDay       Boolean      @default(true)
+  requiresHrApproval Boolean      @default(false) // the manager always approves first
+  active             Boolean      @default(true)
+  createdAt          DateTime     @default(now()) @db.Timestamptz
+  updatedAt          DateTime     @updatedAt @db.Timestamptz
+
+  tenant   Tenant         @relation(fields: [tenantId], references: [id])
+  balances LeaveBalance[]
+  requests LeaveRequest[]
+
+  @@unique([tenantId, code])
+  @@map("leave_types")
+}
+
+model LeaveBalance {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  userId      String   @db.Uuid
+  leaveTypeId String   @db.Uuid
+  year        Int
+  balanceDays Decimal  @db.Decimal(6, 2) // manual adjustments are recorded in audit_logs
+  usedDays    Decimal  @default(0) @db.Decimal(6, 2)
+  createdAt   DateTime @default(now()) @db.Timestamptz
+  updatedAt   DateTime @updatedAt @db.Timestamptz
+
+  tenant    Tenant    @relation(fields: [tenantId], references: [id])
+  user      User      @relation(fields: [userId], references: [id])
+  leaveType LeaveType @relation(fields: [leaveTypeId], references: [id])
+
+  @@unique([userId, leaveTypeId, year])
+  @@index([tenantId, userId])
+  @@map("leave_balances")
+}
+
+model LeaveRequest {
+  id           String             @id @default(uuid()) @db.Uuid
+  tenantId     String             @db.Uuid
+  userId       String             @db.Uuid
+  leaveTypeId  String             @db.Uuid
+  startDate    DateTime           @db.Date
+  endDate      DateTime           @db.Date
+  startDayPart DayPart            @default(FULL)
+  endDayPart   DayPart            @default(FULL)
+  days         Decimal            @db.Decimal(5, 1)
+  reason       String?
+  status       ApprovalStatus     @default(PENDING)
+  stage        LeaveApprovalStage @default(MANAGER)
+  decidedById  String?            @db.Uuid
+  decidedAt    DateTime?          @db.Timestamptz
+  decisionNote String?
+  createdAt    DateTime           @default(now()) @db.Timestamptz
+  updatedAt    DateTime           @updatedAt @db.Timestamptz
+
+  tenant    Tenant    @relation(fields: [tenantId], references: [id])
+  user      User      @relation("leaveRequester", fields: [userId], references: [id])
+  leaveType LeaveType @relation(fields: [leaveTypeId], references: [id])
+  decidedBy User?     @relation("leaveDecider", fields: [decidedById], references: [id])
+
+  @@index([tenantId, userId, startDate])
+  @@index([tenantId, status])
+  @@map("leave_requests")
+}
+
+// ---------------------------------------------------------------- tasks and timesheets
+
+model TaskStatus {
+  id        String             @id @default(uuid()) @db.Uuid
+  tenantId  String             @db.Uuid
+  name      String
+  category  TaskStatusCategory
+  sortOrder Int                @default(0)
+  createdAt DateTime           @default(now()) @db.Timestamptz
+  updatedAt DateTime           @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  tasks  Task[]
+
+  @@unique([tenantId, name])
+  @@map("task_statuses")
+}
+
+model Task {
+  id             String       @id @default(uuid()) @db.Uuid
+  tenantId       String       @db.Uuid
+  title          String
+  description    String?
+  statusId       String       @db.Uuid
+  priority       TaskPriority
+  assigneeId     String?      @db.Uuid
+  creatorId      String       @db.Uuid
+  parentId       String?      @db.Uuid
+  dueAt          DateTime?    @db.Timestamptz
+  completedAt    DateTime?    @db.Timestamptz
+  recurrenceRule String? // RRULE
+  sortOrder      Float        @default(0)
+  archivedAt     DateTime?    @db.Timestamptz
+  deletedAt      DateTime?    @db.Timestamptz
+  createdAt      DateTime     @default(now()) @db.Timestamptz
+  updatedAt      DateTime     @updatedAt @db.Timestamptz
+
+  tenant      Tenant           @relation(fields: [tenantId], references: [id])
+  status      TaskStatus       @relation(fields: [statusId], references: [id])
+  assignee    User?            @relation("taskAssignee", fields: [assigneeId], references: [id])
+  creator     User             @relation("taskCreator", fields: [creatorId], references: [id])
+  parent      Task?            @relation("subtasks", fields: [parentId], references: [id])
+  subtasks    Task[]           @relation("subtasks")
+  comments    TaskComment[]
+  attachments TaskAttachment[]
+  watchers    TaskWatcher[]
+  activities  TaskActivity[]
+  timeEntries TimeEntry[]
+
+  @@index([tenantId, assigneeId, dueAt])
+  @@index([tenantId, statusId])
+  @@index([tenantId, parentId])
+  @@map("tasks")
+}
+
+model TaskComment {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @db.Uuid
+  taskId           String    @db.Uuid
+  authorId         String    @db.Uuid
+  body             String
+  mentionedUserIds String[]  @db.Uuid
+  deletedAt        DateTime? @db.Timestamptz
+  createdAt        DateTime  @default(now()) @db.Timestamptz
+  updatedAt        DateTime  @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  task   Task   @relation(fields: [taskId], references: [id])
+  author User   @relation(fields: [authorId], references: [id])
+
+  @@index([tenantId, taskId, createdAt])
+  @@map("task_comments")
+}
+
+model TaskAttachment {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @db.Uuid
+  taskId       String    @db.Uuid
+  uploadedById String    @db.Uuid
+  objectKey    String    @unique // random key in object storage
+  fileName     String
+  contentType  String
+  sizeBytes    Int // at most 25 MB, enforced in code
+  deletedAt    DateTime? @db.Timestamptz
+  createdAt    DateTime  @default(now()) @db.Timestamptz
+  updatedAt    DateTime  @updatedAt @db.Timestamptz
+
+  tenant     Tenant @relation(fields: [tenantId], references: [id])
+  task       Task   @relation(fields: [taskId], references: [id])
+  uploadedBy User   @relation(fields: [uploadedById], references: [id])
+
+  @@index([tenantId, taskId])
+  @@map("task_attachments")
+}
+
+model TaskWatcher {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  taskId    String   @db.Uuid
+  userId    String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@unique([taskId, userId])
+  @@index([tenantId, userId])
+  @@map("task_watchers")
+}
+
+model TaskActivity {
+  id        String           @id @default(uuid()) @db.Uuid
+  tenantId  String           @db.Uuid
+  taskId    String           @db.Uuid
+  actorId   String?          @db.Uuid // null for system changes (for example, recurrence)
+  type      TaskActivityType
+  data      Json? // changed fields, before and after
+  createdAt DateTime         @default(now()) @db.Timestamptz
+  updatedAt DateTime         @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  task   Task   @relation(fields: [taskId], references: [id])
+  actor  User?  @relation(fields: [actorId], references: [id])
+
+  @@index([tenantId, taskId, createdAt])
+  @@map("task_activities")
+}
+
+model TimeEntry {
+  id           String          @id @default(uuid()) @db.Uuid
+  tenantId     String          @db.Uuid
+  userId       String          @db.Uuid
+  taskId       String?         @db.Uuid
+  workDate     DateTime        @db.Date
+  minutes      Int
+  note         String?
+  status       TimeEntryStatus @default(DRAFT)
+  submittedAt  DateTime?       @db.Timestamptz
+  approvedById String?         @db.Uuid
+  approvedAt   DateTime?       @db.Timestamptz
+  createdAt    DateTime        @default(now()) @db.Timestamptz
+  updatedAt    DateTime        @updatedAt @db.Timestamptz
+
+  tenant     Tenant @relation(fields: [tenantId], references: [id])
+  user       User   @relation("timeEntryOwner", fields: [userId], references: [id])
+  task       Task?  @relation(fields: [taskId], references: [id])
+  approvedBy User?  @relation("timeEntryApprover", fields: [approvedById], references: [id])
+
+  @@index([tenantId, userId, workDate])
+  @@index([tenantId, taskId])
+  @@map("time_entries")
+}
+
+// ---------------------------------------------------------------- notifications
+
+model Notification {
+  id        String              @id @default(uuid()) @db.Uuid
+  tenantId  String              @db.Uuid
+  userId    String              @db.Uuid
+  type      String // template key; templates are keyed by type and locale
+  channel   NotificationChannel
+  payload   Json
+  status    NotificationStatus  @default(PENDING)
+  attempts  Int                 @default(0)
+  lastError String?
+  sentAt    DateTime?           @db.Timestamptz
+  readAt    DateTime?           @db.Timestamptz
+  createdAt DateTime            @default(now()) @db.Timestamptz
+  updatedAt DateTime            @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, userId, createdAt])
+  @@index([tenantId, status])
+  @@map("notifications")
+}
+
+model PushSubscription {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  userId    String   @db.Uuid
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+  createdAt DateTime @default(now()) @db.Timestamptz
+  updatedAt DateTime @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, userId])
+  @@map("push_subscriptions")
+}
+
+// ---------------------------------------------------------------- audit
+
+model AuditLog {
+  id         BigInt    @id @default(autoincrement())
+  tenantId   String    @db.Uuid
+  actorId    String?   @db.Uuid // no foreign key: the actor can be a user, the system, or an API key
+  actorType  ActorType
+  action     String
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  ip         String?
+  userAgent  String?
+  requestId  String?
+  createdAt  DateTime  @default(now()) @db.Timestamptz // append-only: no updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, createdAt])
+  @@map("audit_logs")
 }
