@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+dist
+coverage
+src/generated
+openapi.json
+*.tsbuildinfo
+.env*
+!.env.example
+Dockerfile
+.dockerignore
+lefthook.yml
