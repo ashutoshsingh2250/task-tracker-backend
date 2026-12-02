@@ -3,15 +3,21 @@ import { InvalidEnvError, parseEnv } from './env.js';
 
 const validEnv = {
   NODE_ENV: 'test',
+  APP_BASE_URL: 'http://localhost:3000',
   PORT: '4000',
   LOG_LEVEL: 'info',
   DATABASE_URL: 'postgresql://app_user@localhost:5432/tasktracker',
   REDIS_URL: 'redis://localhost:6379',
+  SESSION_SECRET_FILE: '.secrets/session_secret',
+  MFA_ENCRYPTION_KEY_FILE: '.secrets/mfa_encryption_key',
+  SMTP_HOST: 'localhost',
+  SMTP_PORT: '1025',
+  SMTP_FROM: 'no-reply@example.com',
 };
 
 describe('parseEnv', () => {
-  it('parses a valid environment and coerces the port', () => {
-    expect(parseEnv(validEnv)).toEqual({ ...validEnv, PORT: 4000 });
+  it('parses a valid environment and coerces the ports', () => {
+    expect(parseEnv(validEnv)).toEqual({ ...validEnv, PORT: 4000, SMTP_PORT: 1025 });
   });
 
   it('names every invalid variable', () => {
@@ -35,6 +41,20 @@ describe('parseEnv', () => {
   it('rejects a database URL that is not PostgreSQL', () => {
     expect(() => parseEnv({ ...validEnv, DATABASE_URL: 'mysql://localhost/db' })).toThrow(
       new InvalidEnvError(['DATABASE_URL']),
+    );
+  });
+
+  it('requires https for APP_BASE_URL in production only', () => {
+    expect(() => parseEnv({ ...validEnv, NODE_ENV: 'production' })).toThrow(new InvalidEnvError(['APP_BASE_URL']));
+    expect(parseEnv({ ...validEnv, NODE_ENV: 'production', APP_BASE_URL: 'https://app.example.com' }).NODE_ENV).toBe(
+      'production',
+    );
+  });
+
+  it('treats empty optional SMTP credentials as unset, and needs both or neither', () => {
+    expect(parseEnv({ ...validEnv, SMTP_USER_FILE: '', SMTP_PASS_FILE: '' }).SMTP_USER_FILE).toBeUndefined();
+    expect(() => parseEnv({ ...validEnv, SMTP_USER_FILE: '/run/secrets/smtp_user' })).toThrow(
+      new InvalidEnvError(['SMTP_PASS_FILE']),
     );
   });
 });

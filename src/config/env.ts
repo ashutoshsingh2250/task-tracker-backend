@@ -3,13 +3,34 @@ import { z } from 'zod';
 
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
-export const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']),
-  PORT: z.coerce.number().int().min(1).max(65535),
-  LOG_LEVEL: z.enum(LOG_LEVELS),
-  DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
-  REDIS_URL: z.url({ protocol: /^rediss?$/ }),
-});
+/** Unset lines in .env arrive as empty strings. */
+const optionalPath = z.preprocess((value) => (value === '' ? undefined : value), z.string().min(1).optional());
+
+export const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']),
+    APP_BASE_URL: z.url({ protocol: /^https?$/ }),
+    PORT: z.coerce.number().int().min(1).max(65535),
+    LOG_LEVEL: z.enum(LOG_LEVELS),
+    DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+    REDIS_URL: z.url({ protocol: /^rediss?$/ }),
+    SESSION_SECRET_FILE: z.string().min(1),
+    MFA_ENCRYPTION_KEY_FILE: z.string().min(1),
+    SMTP_HOST: z.string().min(1),
+    SMTP_PORT: z.coerce.number().int().min(1).max(65535),
+    SMTP_FROM: z.email(),
+    SMTP_USER_FILE: optionalPath,
+    SMTP_PASS_FILE: optionalPath,
+  })
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV === 'production' && new URL(env.APP_BASE_URL).protocol !== 'https:') {
+      ctx.addIssue({ code: 'custom', path: ['APP_BASE_URL'], message: 'Must use https in production' });
+    }
+    if (Boolean(env.SMTP_USER_FILE) !== Boolean(env.SMTP_PASS_FILE)) {
+      const missing = env.SMTP_USER_FILE ? 'SMTP_PASS_FILE' : 'SMTP_USER_FILE';
+      ctx.addIssue({ code: 'custom', path: [missing], message: 'Set both SMTP_USER_FILE and SMTP_PASS_FILE, or neither' });
+    }
+  });
 
 export type Env = z.infer<typeof envSchema>;
 

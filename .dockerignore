@@ -8,6 +8,7 @@ openapi.json
 *.tsbuildinfo
 .env*
 !.env.example
+.secrets
 Dockerfile
 .dockerignore
 lefthook.yml

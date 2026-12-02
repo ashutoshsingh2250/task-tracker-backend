@@ -2,12 +2,29 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { Redis } from 'ioredis';
 import type { TestProject } from 'vitest/node';
 import { createPrismaClient } from '../../src/prisma/prisma.service.js';
 
 declare module 'vitest' {
   export interface ProvidedContext {
     databaseUrls: { owner: string; app: string };
+    redisUrl: string;
+  }
+}
+
+/** The auth tests need Redis for rate limits. Each test app uses its own key prefix, so runs do not collide. */
+async function checkRedis(url: string): Promise<void> {
+  const redis = new Redis(url, { lazyConnect: true, maxRetriesPerRequest: 1, retryStrategy: () => null });
+  try {
+    await redis.connect();
+    await redis.ping();
+  } catch (error) {
+    throw new Error('Integration tests need Redis at REDIS_URL. Start the redis service in infra/docker-compose.yml.', {
+      cause: error,
+    });
+  } finally {
+    redis.disconnect();
   }
 }
 
@@ -27,11 +44,13 @@ export default async function setup(project: TestProject): Promise<() => Promise
   }
   const ownerUrl = process.env.MIGRATION_DATABASE_URL;
   const appUrl = process.env.DATABASE_URL;
-  if (!ownerUrl || !appUrl) {
+  const redisUrl = process.env.REDIS_URL;
+  if (!ownerUrl || !appUrl || !redisUrl) {
     throw new Error(
-      'Database tests need MIGRATION_DATABASE_URL and DATABASE_URL. Start the db service in infra/docker-compose.yml and set both in .env.',
+      'Integration tests need MIGRATION_DATABASE_URL, DATABASE_URL, and REDIS_URL. Start the db and redis services in infra/docker-compose.yml and set all three in .env.',
     );
   }
+  await checkRedis(redisUrl);
 
   const database = `tasktracker_test_${randomBytes(6).toString('hex')}`;
   const urls = { owner: withDatabase(ownerUrl, database), app: withDatabase(appUrl, database) };
@@ -55,5 +74,6 @@ export default async function setup(project: TestProject): Promise<() => Promise
   }
 
   project.provide('databaseUrls', urls);
+  project.provide('redisUrl', redisUrl);
   return teardown;
 }
