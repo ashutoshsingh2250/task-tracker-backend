@@ -1,0 +1,28 @@
+# dependencies
+/node_modules
+
+# build output
+/dist
+*.tsbuildinfo
+
+# generated Prisma client
+/src/generated
+
+# OpenAPI document exported by CI (published as an artifact, not committed)
+/openapi.json
+
+# testing
+/coverage
+
+# env files: only .env.example is committed
+.env*
+!.env.example
+
+# local lefthook overrides
+lefthook-local.yml
+
+# logs
+npm-debug.log*
+
+# misc
+.DS_Store
