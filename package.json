@@ -16,6 +16,7 @@
     "worker:dev": "nest start --watch --entryFile worker",
     "worker:prod": "node dist/worker.js",
     "openapi:export": "node dist/export-openapi.js",
+    "tenant:create": "node dist/cli/create-tenant.js",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --project unit",

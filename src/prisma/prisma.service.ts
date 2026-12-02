@@ -1,0 +1,54 @@
+import type { OnModuleDestroy } from '@nestjs/common';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { type Prisma, PrismaClient } from '../generated/prisma/client.js';
+
+export type TenantTransaction = Prisma.TransactionClient;
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export class InvalidTenantIdError extends Error {
+  constructor() {
+    super('Tenant ID must be a UUID');
+    this.name = 'InvalidTenantIdError';
+  }
+}
+
+export function createPrismaClient(connectionString: string, options: { poolSize?: number } = {}): PrismaClient {
+  return new PrismaClient({ adapter: new PrismaPg({ connectionString, max: options.poolSize }) });
+}
+
+/**
+ * Runs fn in one interactive transaction with app.tenant_id set for that transaction only, so the
+ * tenant_isolation RLS policy limits every query in fn to the tenant. The setting is transaction-local
+ * (set_config's third argument), so it never leaks to the next user of a pooled connection.
+ */
+export async function runInTenant<T>(
+  client: PrismaClient,
+  tenantId: string,
+  fn: (tx: TenantTransaction) => Promise<T>,
+): Promise<T> {
+  if (!UUID_PATTERN.test(tenantId)) {
+    throw new InvalidTenantIdError();
+  }
+  return client.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+    return fn(tx);
+  });
+}
+
+/** The only way the app reaches tenant data. Connects as app_user (DATABASE_URL), which RLS always applies to. */
+export class PrismaService implements OnModuleDestroy {
+  private readonly client: PrismaClient;
+
+  constructor(databaseUrl: string) {
+    this.client = createPrismaClient(databaseUrl);
+  }
+
+  withTenant<T>(tenantId: string, fn: (tx: TenantTransaction) => Promise<T>): Promise<T> {
+    return runInTenant(this.client, tenantId, fn);
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.client.$disconnect();
+  }
+}

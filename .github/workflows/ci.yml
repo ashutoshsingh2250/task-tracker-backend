@@ -18,6 +18,16 @@ jobs:
   check:
     name: Lint, typecheck, test, build
     runs-on: ubuntu-24.04
+    services:
+      # Throwaway database for the integration tests; it only lives for this job.
+      postgres:
+        image: postgres:16.16-bookworm
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,6 +36,22 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Provision database roles
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          owner_password="$(openssl rand -hex 24)"
+          app_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$owner_password"
+          echo "::add-mask::$app_password"
+          docker exec -i "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -v db=tasktracker \
+            -v owner_password="$owner_password" -v app_password="$app_password" < scripts/provision-database.sql
+          # The integration tests create and drop a fresh database per run.
+          docker exec "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'ALTER ROLE tasktracker_owner CREATEDB'
+          {
+            echo "MIGRATION_DATABASE_URL=postgresql://tasktracker_owner:$owner_password@127.0.0.1:5432/tasktracker"
+            echo "DATABASE_URL=postgresql://app_user:$app_password@127.0.0.1:5432/tasktracker"
+          } >> "$GITHUB_ENV"
       - run: npm ci
       - run: npx prisma validate
       - run: npx prisma generate
