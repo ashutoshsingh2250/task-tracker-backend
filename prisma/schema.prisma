@@ -30,8 +30,10 @@ enum RoleScope {
   TENANT
   LEGAL_ENTITY
   SITE
+  DEPARTMENT
   TEAM
   SELF
+  REPORTS // the assignee's direct and indirect reports (User.managerId)
 }
 
 enum OutsideFencePolicy {
@@ -162,6 +164,15 @@ enum ActorType {
   API_KEY
 }
 
+enum OtpPurpose {
+  PASSWORD_RESET
+}
+
+enum OtpChannel {
+  EMAIL
+  SMS
+}
+
 // ---------------------------------------------------------------- tenant and organization
 
 model Tenant {
@@ -202,6 +213,8 @@ model Tenant {
   notifications          Notification[]
   sessions               Session[]
   pushSubscriptions      PushSubscription[]
+  otpCodes               OtpCode[]
+  mfaRecoveryCodes       MfaRecoveryCode[]
   auditLogs              AuditLog[]
 
   @@map("tenants")
@@ -316,6 +329,7 @@ model User {
   lockedAt          DateTime?  @db.Timestamptz
   mfaSecretEnc      Bytes? // encrypted at the application layer
   mfaEnabledAt      DateTime?  @db.Timestamptz
+  mfaLastUsedStep   Int? // TOTP time step of the last accepted code, so a code cannot be replayed
   consentVersion    String?
   consentAt         DateTime?  @db.Timestamptz
   notificationPrefs Json       @default("{}") // per-channel opt-outs; security notices ignore them
@@ -349,6 +363,8 @@ model User {
   notifications          Notification[]
   sessions               Session[]
   pushSubscriptions      PushSubscription[]
+  otpCodes               OtpCode[]
+  mfaRecoveryCodes       MfaRecoveryCode[]
 
   @@unique([tenantId, email])
   @@unique([tenantId, phone])
@@ -364,7 +380,8 @@ model Role {
   tenantId    String   @db.Uuid
   name        String
   description String?
-  isSystem    Boolean  @default(false) // seeded per tenant (Section 7.1); copies can be edited
+  isSystem    Boolean  @default(false) // seeded per tenant (Section 7.1); immutable, copies can be edited
+  systemKey   String? // TENANT_ADMIN, HR_ADMIN, SITE_ADMIN, MANAGER, EMPLOYEE; null for custom roles
   createdAt   DateTime @default(now()) @db.Timestamptz
   updatedAt   DateTime @updatedAt @db.Timestamptz
 
@@ -373,6 +390,7 @@ model Role {
   assignments RoleAssignment[]
 
   @@unique([tenantId, name])
+  @@unique([tenantId, systemKey])
   @@map("roles")
 }
 
@@ -398,7 +416,7 @@ model RoleAssignment {
   userId    String    @db.Uuid
   roleId    String    @db.Uuid
   scope     RoleScope
-  scopeId   String?   @db.Uuid // legal entity, site, or team id; null for TENANT and SELF
+  scopeId   String?   @db.Uuid // legal entity, site, department, or team id; null for TENANT, SELF, and REPORTS
   createdAt DateTime  @default(now()) @db.Timestamptz
   updatedAt DateTime  @updatedAt @db.Timestamptz
 
@@ -406,6 +424,8 @@ model RoleAssignment {
   user   User   @relation(fields: [userId], references: [id])
   role   Role   @relation(fields: [roleId], references: [id])
 
+  // NULLS NOT DISTINCT and the scope/scopeId CHECK are in migration rbac_constraints.
+  @@unique([tenantId, userId, roleId, scope, scopeId], map: "role_assignments_unique_grant")
   @@index([tenantId, userId])
   @@index([tenantId, roleId])
   @@map("role_assignments")
@@ -430,6 +450,42 @@ model Session {
 
   @@index([tenantId, userId])
   @@map("sessions")
+}
+
+model OtpCode {
+  id         String     @id @default(uuid()) @db.Uuid
+  tenantId   String     @db.Uuid
+  userId     String     @db.Uuid
+  purpose    OtpPurpose
+  channel    OtpChannel
+  codeHash   String? // keyed hash, set by the worker that generates and sends the code; never the code itself
+  attempts   Int        @default(0)
+  expiresAt  DateTime   @db.Timestamptz
+  consumedAt DateTime?  @db.Timestamptz // set when used, superseded, or out of attempts
+  createdAt  DateTime   @default(now()) @db.Timestamptz
+  updatedAt  DateTime   @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, userId, purpose])
+  @@map("otp_codes")
+}
+
+model MfaRecoveryCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  userId    String    @db.Uuid
+  codeHash  String    @unique // keyed hash; the code is shown once and never stored
+  usedAt    DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  updatedAt DateTime  @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, userId])
+  @@map("mfa_recovery_codes")
 }
 
 // ---------------------------------------------------------------- attendance

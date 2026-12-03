@@ -20,4 +20,19 @@ describe('validateTenantInput', () => {
     expect(() => validateTenantInput(input)).toThrow(InvalidTenantInputError);
     expect(() => validateTenantInput(input)).toThrow(`Invalid tenant ${field}`);
   });
+
+  it('normalizes the first admin', () => {
+    expect(validateTenantInput({ ...VALID, admin: { email: ' First.Admin@Example.Test ', name: ' First Admin ' } }).admin).toEqual({
+      email: 'first.admin@example.test',
+      name: 'First Admin',
+    });
+  });
+
+  it.each([
+    ['adminEmail', { email: 'not-an-email', name: 'First Admin' }],
+    ['adminEmail', { email: '+919800000000', name: 'First Admin' }],
+    ['adminName', { email: 'admin@example.test', name: '  ' }],
+  ] as const)('rejects an invalid %s', (field, admin) => {
+    expect(() => validateTenantInput({ ...VALID, admin })).toThrow(`Invalid tenant ${field}`);
+  });
 });

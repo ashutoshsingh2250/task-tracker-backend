@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
-import { ownerClient } from './helpers.js';
+import { runInTenant } from '../../src/prisma/prisma.service.js';
+import { ownerClient, seedTenantWithPunch } from './helpers.js';
 
 const TENANT_SETTING = "NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid";
 
@@ -94,13 +95,131 @@ describe('Migrations on a fresh database', () => {
     expect(byTable.audit_logs).toEqual(['INSERT', 'SELECT']);
     expect(byTable.punches).toEqual(['INSERT', 'SELECT']);
     expect(byTable.tenants).toEqual(['SELECT', 'UPDATE']);
+    expect(byTable.otp_codes).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    expect(byTable.mfa_recovery_codes).toEqual(['DELETE', 'INSERT', 'SELECT', 'UPDATE']);
     expect(byTable._prisma_migrations).toEqual([]);
 
     const fullAccess = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
-    const restricted = new Set(['audit_logs', 'punches', 'tenants', '_prisma_migrations']);
+    const restricted = new Set(['audit_logs', 'punches', 'tenants', 'otp_codes', '_prisma_migrations']);
     const wrong = grants
       .filter((g) => !restricted.has(g.table) && JSON.stringify(g.privileges) !== JSON.stringify(fullAccess))
       .map((g) => `${g.table}: ${g.privileges.join(', ') || 'none'}`);
     expect(wrong).toEqual([]);
+  });
+
+  it('has no policies besides tenant_isolation, except the read-only tenant directory for the owner', async () => {
+    const policies = await owner.$queryRaw<
+      { table: string; name: string; command: string; roles: string[]; using: string | null; check: string | null }[]
+    >`
+      SELECT c.relname AS "table", p.polname AS "name", p.polcmd::text AS "command",
+             ARRAY(SELECT CASE WHEN r = 0 THEN 'public' ELSE pg_get_userbyid(r) END FROM unnest(p.polroles) AS r)::text[] AS "roles",
+             pg_get_expr(p.polqual, p.polrelid) AS "using",
+             pg_get_expr(p.polwithcheck, p.polrelid) AS "check"
+      FROM pg_policy p
+      JOIN pg_class c ON c.oid = p.polrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      WHERE p.polname <> 'tenant_isolation'`;
+
+    expect(policies).toEqual([
+      {
+        table: 'tenants',
+        name: 'tenant_directory',
+        command: 'r',
+        roles: ['tasktracker_owner'],
+        using: "(current_setting('app.tenant_directory'::text, true) = 'on'::text)",
+        check: null,
+      },
+    ]);
+  });
+
+  it('constrains roles and role assignments (migration rbac_constraints)', async () => {
+    const constraints = await owner.$queryRaw<{ name: string; definition: string }[]>`
+      SELECT conname AS "name", pg_get_constraintdef(oid) AS "definition"
+      FROM pg_constraint
+      WHERE conname IN ('roles_system_key_check', 'role_assignments_scope_id_check')
+      ORDER BY conname`;
+    expect(constraints.map((c) => c.name)).toEqual(['role_assignments_scope_id_check', 'roles_system_key_check']);
+
+    const [index] = await owner.$queryRaw<{ definition: string }[]>`
+      SELECT pg_get_indexdef(i.indexrelid) AS "definition"
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE c.relname = 'role_assignments_unique_grant'`;
+    expect(index.definition).toContain('UNIQUE');
+    expect(index.definition).toContain('NULLS NOT DISTINCT');
+
+    const scopes = await owner.$queryRaw<{ value: string }[]>`
+      SELECT unnest(enum_range(NULL::"RoleScope"))::text AS "value"`;
+    // ADD VALUE appends, so compare as a set; nothing sorts by RoleScope.
+    expect(scopes.map((s) => s.value).sort()).toEqual(['DEPARTMENT', 'LEGAL_ENTITY', 'REPORTS', 'SELF', 'SITE', 'TEAM', 'TENANT']);
+  });
+
+  it('rejects a scopeId that does not fit the scope, and a duplicate tenant-scope assignment', async () => {
+    const { tenant, user } = await seedTenantWithPunch(owner);
+    await runInTenant(owner, tenant.id, async (tx) => {
+      const role = await tx.role.findFirstOrThrow({ where: { systemKey: 'EMPLOYEE' } });
+      await tx.roleAssignment.create({ data: { tenantId: tenant.id, userId: user.id, roleId: role.id, scope: 'TENANT' } });
+    });
+    const insert = (scope: string, scopeId: string | null) =>
+      runInTenant(owner, tenant.id, async (tx) => {
+        const role = await tx.role.findFirstOrThrow({ where: { systemKey: 'EMPLOYEE' } });
+        await tx.$executeRaw`
+          INSERT INTO role_assignments (id, "tenantId", "userId", "roleId", scope, "scopeId", "updatedAt")
+          VALUES (gen_random_uuid(), ${tenant.id}::uuid, ${user.id}::uuid, ${role.id}::uuid, ${scope}::"RoleScope", ${scopeId}::uuid, now())`;
+      });
+
+    await expect(insert('TENANT', tenant.id)).rejects.toThrow(/role_assignments_scope_id_check/);
+    await expect(insert('TEAM', null)).rejects.toThrow(/role_assignments_scope_id_check/);
+    await expect(insert('REPORTS', tenant.id)).rejects.toThrow(/role_assignments_scope_id_check/);
+    await expect(insert('TENANT', null)).rejects.toThrow(/role_assignments_unique_grant/);
+    await expect(
+      runInTenant(owner, tenant.id, (tx) => tx.role.create({ data: { tenantId: tenant.id, name: 'Fake system', isSystem: true } })),
+    ).rejects.toThrow(/roles_system_key_check/);
+  });
+
+  it('defines tenant_id_for_slug as a narrow SECURITY DEFINER function that only app_user can run', async () => {
+    const [fn] = await owner.$queryRaw<
+      {
+        owner: string;
+        securityDefiner: boolean;
+        config: string[] | null;
+        args: string;
+        returns: string;
+        publicCanRun: boolean;
+        executeGrantees: string[];
+        policyRoles: string[];
+      }[]
+    >`
+      SELECT pg_get_userbyid(p.proowner) AS "owner",
+             p.prosecdef AS "securityDefiner",
+             p.proconfig AS "config",
+             pg_get_function_identity_arguments(p.oid) AS "args",
+             pg_get_function_result(p.oid) AS "returns",
+             EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                     WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS "publicCanRun",
+             ARRAY(SELECT DISTINCT pg_get_userbyid(a.grantee) FROM aclexplode(p.proacl) a
+                   WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner ORDER BY 1)::text[] AS "executeGrantees",
+             ARRAY(SELECT pg_get_userbyid(r) FROM pg_policy pol, unnest(pol.polroles) AS r
+                   WHERE pol.polname = 'tenant_directory')::text[] AS "policyRoles"
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
+      WHERE p.proname = 'tenant_id_for_slug'`;
+
+    expect(fn).toEqual({
+      owner: 'tasktracker_owner',
+      securityDefiner: true,
+      config: ['search_path=pg_catalog, public'],
+      args: 'p_slug text',
+      returns: 'uuid',
+      publicCanRun: false,
+      executeGrantees: ['app_user'],
+      policyRoles: ['tasktracker_owner'],
+    });
+    expect(fn.policyRoles).toEqual([fn.owner]);
+
+    const definers = await owner.$queryRaw<{ name: string }[]>`
+      SELECT p.proname AS "name" FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
+      WHERE p.prosecdef`;
+    expect(definers).toEqual([{ name: 'tenant_id_for_slug' }]);
   });
 });

@@ -1,0 +1,97 @@
+import { randomUUID } from 'node:crypto';
+import { DiscoveryModule } from '@nestjs/core';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '../../src/generated/prisma/client.js';
+import { runInTenant } from '../../src/prisma/prisma.service.js';
+import type { Permission } from '../../src/rbac/permissions.js';
+import { SYSTEM_ROLE_KEYS, SYSTEM_ROLES, type SystemRoleKey } from '../../src/rbac/system-roles.js';
+import { ownerClient } from '../database/helpers.js';
+import { seedTenant } from '../support/auth-fixtures.js';
+import { seedSignedInUser } from '../support/rbac-fixtures.js';
+import { type RegisteredRoute, registeredRoutes } from '../support/routes.js';
+import { apiGet, apiRequest, bodyOf, createTestApp, type TestApp } from '../support/test-app.js';
+
+type Subject = SystemRoleKey | 'NO_ROLE';
+const SUBJECTS: Subject[] = [...SYSTEM_ROLE_KEYS, 'NO_ROLE'];
+
+/**
+ * Who holds each key, stated outright so a change to the role definitions shows up here. The admin keys guard
+ * today's routes; the task keys guard deliverable 9's routes, which the matrix above picks up when they exist.
+ */
+const EXPECTED_HOLDERS: Record<string, Subject[]> = {
+  'roles:manage': ['TENANT_ADMIN'],
+  'users:write': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN'],
+  'tasks:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER', 'EMPLOYEE'],
+  'tasks:write': ['TENANT_ADMIN', 'SITE_ADMIN', 'MANAGER', 'EMPLOYEE'],
+  'tasks:assign': ['TENANT_ADMIN', 'SITE_ADMIN', 'MANAGER'],
+};
+
+function heldBy(subject: Subject): readonly Permission[] {
+  return subject === 'NO_ROLE' ? [] : SYSTEM_ROLES.find((role) => role.key === subject)!.permissions;
+}
+
+/** Fills route parameters with ids that do not exist, so an allowed request stops at 400 or 404, never a write. */
+function concretePath(route: RegisteredRoute): string {
+  return route.path.replace(/:[A-Za-z]+/g, () => randomUUID());
+}
+
+describe('Permission matrix: every system role against every route', () => {
+  let t: TestApp;
+  let owner: PrismaClient;
+  let routes: RegisteredRoute[];
+  let tenantId: string;
+  const cookies = {} as Record<Subject, string>;
+
+  beforeAll(async () => {
+    t = await createTestApp({ imports: [DiscoveryModule] });
+    owner = ownerClient();
+    const tenant = await seedTenant(owner);
+    tenantId = tenant.id;
+    for (const subject of SUBJECTS) {
+      const { cookie } = await seedSignedInUser(owner, t.server, tenant, subject === 'NO_ROLE' ? undefined : subject);
+      cookies[subject] = cookie;
+    }
+    routes = registeredRoutes(t.app);
+  });
+
+  afterAll(async () => {
+    await Promise.all([t.close(), owner.$disconnect()]);
+  });
+
+  it('covers at least the admin routes', () => {
+    const permissionRoutes = routes.filter((route) => route.access.kind === 'permission');
+    expect(permissionRoutes.length).toBeGreaterThanOrEqual(9);
+  });
+
+  it.each(SUBJECTS)('%s reaches exactly the permission routes its role allows', async (subject) => {
+    const outcomes: string[] = [];
+    const mismatches: string[] = [];
+    for (const route of routes) {
+      if (route.access.kind !== 'permission') {
+        continue;
+      }
+      const allowed = route.access.permissions.every((permission) => heldBy(subject).includes(permission));
+      const response = await apiRequest(t.server, route.method, concretePath(route)).set('Cookie', cookies[subject]).send({});
+      const denied = response.status === 403 && bodyOf<{ type: string }>(response).type.endsWith(':permission-denied');
+      outcomes.push(`${route.method.toUpperCase()} ${route.path} -> ${response.status}`);
+      if (allowed === denied) {
+        mismatches.push(`${route.method.toUpperCase()} ${route.path}: expected ${allowed ? 'allowed' : 'denied'}, got ${response.status}`);
+      }
+    }
+    expect(mismatches).toEqual([]);
+    expect(outcomes.length).toBeGreaterThan(0);
+  });
+
+  it.each(Object.entries(EXPECTED_HOLDERS))('only the expected roles hold %s', async (permission, subjects) => {
+    expect(SUBJECTS.filter((subject) => heldBy(subject).includes(permission as Permission))).toEqual(subjects);
+    const seeded = await runInTenant(owner, tenantId, (tx) =>
+      tx.role.findMany({ where: { isSystem: true, permissions: { some: { permission } } }, select: { systemKey: true } }),
+    );
+    expect(seeded.map((r) => r.systemKey).sort()).toEqual(subjects.filter((s) => s !== 'NO_ROLE').sort());
+  });
+
+  it.each(SUBJECTS)('%s can use the self-service routes', async (subject) => {
+    await apiGet(t.server, '/auth/session').set('Cookie', cookies[subject]).expect(200);
+    await apiGet(t.server, '/auth/me').set('Cookie', cookies[subject]).expect(200);
+  });
+});

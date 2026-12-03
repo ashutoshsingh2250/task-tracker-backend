@@ -1,0 +1,122 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '../../src/generated/prisma/client.js';
+import { runInTenant } from '../../src/prisma/prisma.service.js';
+import { listTenants, SyncTargetNotFoundError, syncSystemRoles } from '../../src/rbac/sync-system-roles.js';
+import { ownerClient } from '../database/helpers.js';
+import { seedUser } from '../support/auth-fixtures.js';
+
+/** A tenant as it was before deliverable 5: no roles at all. */
+async function seedLegacyTenant(owner: PrismaClient) {
+  const id = randomUUID();
+  const slug = `legacy-${id.slice(0, 8)}`;
+  await runInTenant(owner, id, (tx) => tx.tenant.create({ data: { id, name: 'Legacy tenant', slug, timezone: 'UTC', settings: {} } }));
+  return { id, slug };
+}
+
+describe('roles:sync backfill (owner role)', () => {
+  let owner: PrismaClient;
+
+  beforeAll(() => {
+    owner = ownerClient();
+  });
+
+  afterAll(async () => {
+    await owner.$disconnect();
+  });
+
+  it('seeds the system roles in an existing tenant and is idempotent', async () => {
+    const legacy = await seedLegacyTenant(owner);
+    const [first] = await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    expect(first).toMatchObject({ slug: legacy.slug, updated: [], tenantAdmins: 0, adminAssigned: false });
+    expect(first.created).toHaveLength(5);
+
+    const [second] = await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    expect(second).toMatchObject({ created: [], updated: [] });
+    const roles = await runInTenant(owner, legacy.id, (tx) => tx.role.count({ where: { isSystem: true } }));
+    expect(roles).toBe(5);
+  });
+
+  it('restores a system role whose permissions drifted, with an audit entry', async () => {
+    const legacy = await seedLegacyTenant(owner);
+    await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    await runInTenant(owner, legacy.id, async (tx) => {
+      const employee = await tx.role.findFirstOrThrow({ where: { systemKey: 'EMPLOYEE' } });
+      await tx.rolePermission.create({ data: { tenantId: legacy.id, roleId: employee.id, permission: 'billing:manage' } });
+    });
+
+    const [report] = await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    expect(report.updated).toEqual(['EMPLOYEE']);
+    const audit = await runInTenant(owner, legacy.id, (tx) => tx.auditLog.findMany({ where: { action: 'role.updated' } }));
+    expect(audit).toHaveLength(1);
+    const { before, after } = audit[0] as unknown as { before: { permissions: string[] }; after: { permissions: string[] } };
+    expect(before.permissions).toContain('billing:manage');
+    expect(after.permissions).not.toContain('billing:manage');
+  });
+
+  it('makes an existing user the Tenant Admin when asked', async () => {
+    const legacy = await seedLegacyTenant(owner);
+    const user = await seedUser(owner, legacy.id);
+    const [report] = await syncSystemRoles(owner, { tenantSlug: legacy.slug, adminEmail: user.email.toUpperCase() });
+    expect(report).toMatchObject({ adminAssigned: true, tenantAdmins: 1 });
+    const [again] = await syncSystemRoles(owner, { tenantSlug: legacy.slug, adminEmail: user.email });
+    expect(again).toMatchObject({ adminAssigned: false, tenantAdmins: 1 });
+
+    await expect(syncSystemRoles(owner, { tenantSlug: legacy.slug, adminEmail: 'nobody@example.test' })).rejects.toBeInstanceOf(
+      SyncTargetNotFoundError,
+    );
+    await expect(syncSystemRoles(owner, { tenantSlug: 'no-such-tenant' })).rejects.toBeInstanceOf(SyncTargetNotFoundError);
+  });
+
+  // Without a slug the sync visits every tenant in the shared test database, including tenants other test files
+  // are using, so this checks the listing it iterates instead of running it.
+  it('lists every tenant through the directory policy when no slug is given', async () => {
+    const [first, second] = [await seedLegacyTenant(owner), await seedLegacyTenant(owner)];
+    const slugs = (await listTenants(owner)).map((t) => t.slug);
+    expect(slugs).toEqual(expect.arrayContaining([first.slug, second.slug]));
+    expect((await listTenants(owner, first.slug)).map((t) => t.slug)).toEqual([first.slug]);
+    await expect(owner.tenant.findMany({ where: { slug: first.slug } })).resolves.toEqual([]);
+  });
+
+  it('gives active and invited users without it the Employee role at self scope, once', async () => {
+    const legacy = await seedLegacyTenant(owner);
+    const active = await seedUser(owner, legacy.id);
+    const invited = await seedUser(owner, legacy.id, { status: 'INVITED' });
+    const deactivated = await seedUser(owner, legacy.id, { status: 'DEACTIVATED' });
+    const [first] = await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    expect(first.employeeRolesAdded).toBe(2);
+
+    const already = await seedUser(owner, legacy.id);
+    await runInTenant(owner, legacy.id, async (tx) => {
+      const employee = await tx.role.findFirstOrThrow({ where: { systemKey: 'EMPLOYEE' } });
+      const manager = await tx.role.findFirstOrThrow({ where: { systemKey: 'MANAGER' } });
+      await tx.roleAssignment.create({ data: { tenantId: legacy.id, userId: already.id, roleId: employee.id, scope: 'SELF' } });
+      await tx.roleAssignment.create({ data: { tenantId: legacy.id, userId: already.id, roleId: manager.id, scope: 'REPORTS' } });
+    });
+    const newcomer = await seedUser(owner, legacy.id);
+
+    const [second] = await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    expect(second.employeeRolesAdded).toBe(1);
+    const [third] = await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    expect(third.employeeRolesAdded).toBe(0);
+
+    const employeeAssignments = await runInTenant(owner, legacy.id, (tx) =>
+      tx.roleAssignment.findMany({
+        where: { role: { systemKey: 'EMPLOYEE' } },
+        select: { userId: true, scope: true, scopeId: true },
+      }),
+    );
+    const byUser = (id: string) => employeeAssignments.filter((a) => a.userId === id);
+    for (const user of [active, invited, already, newcomer]) {
+      expect(byUser(user.id)).toEqual([{ userId: user.id, scope: 'SELF', scopeId: null }]);
+    }
+    expect(byUser(deactivated.id)).toEqual([]);
+
+    const audit = await runInTenant(owner, legacy.id, (tx) =>
+      tx.auditLog.findMany({ where: { action: 'role_assignment.created' }, select: { actorType: true, after: true } }),
+    );
+    expect(audit).toHaveLength(3);
+    expect(audit.every((a) => a.actorType === 'SYSTEM')).toBe(true);
+    expect(audit[0].after).toMatchObject({ systemKey: 'EMPLOYEE', scope: 'SELF', source: 'roles:sync' });
+  });
+});

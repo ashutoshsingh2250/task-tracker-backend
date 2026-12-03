@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { runInTenant } from '../../src/prisma/prisma.service.js';
+import { SYSTEM_ROLES } from '../../src/rbac/system-roles.js';
 import { createTenant } from '../../src/tenants/create-tenant.js';
 import { ownerClient } from './helpers.js';
 
@@ -16,15 +17,48 @@ describe('createTenant (owner role)', () => {
     await owner.$disconnect();
   });
 
-  it('creates the tenant and its audit entry in one transaction', async () => {
+  it('creates the tenant, its system roles, and their audit entries in one transaction', async () => {
     const slug = `create-${randomUUID().slice(0, 8)}`;
     const tenant = await createTenant(owner, { name: ' Fictional Works ', slug, timezone: 'Asia/Kolkata' });
 
-    expect(tenant).toMatchObject({ name: 'Fictional Works', slug, timezone: 'Asia/Kolkata', status: 'ACTIVE' });
-    const audit = await runInTenant(owner, tenant.id, (tx) => tx.auditLog.findMany());
-    expect(audit).toEqual([
-      expect.objectContaining({ actorType: 'SYSTEM', action: 'tenant.created', entityType: 'Tenant', entityId: tenant.id }),
-    ]);
+    expect(tenant).toMatchObject({ name: 'Fictional Works', slug, timezone: 'Asia/Kolkata', status: 'ACTIVE', adminUserId: null });
+    const audit = await runInTenant(owner, tenant.id, (tx) => tx.auditLog.findMany({ orderBy: { id: 'asc' } }));
+    expect(audit[0]).toMatchObject({ actorType: 'SYSTEM', action: 'tenant.created', entityType: 'Tenant', entityId: tenant.id });
+    expect(audit.slice(1).map((row) => [row.actorType, row.action])).toEqual(SYSTEM_ROLES.map(() => ['SYSTEM', 'role.created']));
+
+    const roles = await runInTenant(owner, tenant.id, (tx) =>
+      tx.role.findMany({ select: { name: true, isSystem: true, systemKey: true, permissions: { select: { permission: true } } } }),
+    );
+    expect(roles).toHaveLength(5);
+    for (const definition of SYSTEM_ROLES) {
+      const role = roles.find((r) => r.systemKey === definition.key);
+      expect(role).toMatchObject({ name: definition.name, isSystem: true });
+      expect(role!.permissions.map((p) => p.permission).sort()).toEqual([...definition.permissions].sort());
+    }
+  });
+
+  it('makes the first user an INVITED Tenant Admin at tenant scope', async () => {
+    const slug = `admin-${randomUUID().slice(0, 8)}`;
+    const tenant = await createTenant(owner, {
+      name: 'Fictional Admins',
+      slug,
+      timezone: 'UTC',
+      admin: { email: ' First.Admin@Example.Test ', name: 'First Admin' },
+    });
+
+    const user = await runInTenant(owner, tenant.id, (tx) =>
+      tx.user.findUniqueOrThrow({
+        where: { id: tenant.adminUserId! },
+        select: { email: true, status: true, roleAssignments: { select: { scope: true, scopeId: true, role: { select: { systemKey: true } } } } },
+      }),
+    );
+    expect(user).toEqual({
+      email: 'first.admin@example.test',
+      status: 'INVITED',
+      roleAssignments: [{ scope: 'TENANT', scopeId: null, role: { systemKey: 'TENANT_ADMIN' } }],
+    });
+    const actions = await runInTenant(owner, tenant.id, (tx) => tx.auditLog.findMany({ select: { action: true } }));
+    expect(actions.map((a) => a.action)).toEqual(expect.arrayContaining(['user.created', 'role_assignment.created']));
   });
 
   it('rejects a duplicate slug and keeps the first tenant', async () => {

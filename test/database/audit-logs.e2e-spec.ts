@@ -52,6 +52,6 @@ describe('audit_logs is append-only for app_user', () => {
 
   it('leaves the entry unchanged after the rejected attempts', async () => {
     const rows = await runInTenant(owner, tenantId, (tx) => tx.auditLog.findMany({ orderBy: { id: 'asc' } }));
-    expect(rows.map((r) => r.action)).toEqual(['tenant.created', 'test.created']);
+    expect(rows.map((r) => r.action)).toEqual(['tenant.created', ...Array<string>(5).fill('role.created'), 'test.created']);
   });
 });
