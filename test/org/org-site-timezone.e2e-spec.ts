@@ -5,7 +5,7 @@ import { ownerClient } from '../database/helpers.js';
 import { seedTenant, seedUser } from '../support/auth-fixtures.js';
 import { createUnit, problemType } from '../support/org-fixtures.js';
 import { seedSignedInUser } from '../support/rbac-fixtures.js';
-import { apiGet, apiPatch, bodyOf, createTestApp, problemOf, type TestApp } from '../support/test-app.js';
+import { apiDelete, apiGet, apiPatch, apiPost, bodyOf, createTestApp, problemOf, type TestApp } from '../support/test-app.js';
 
 describe('Site timezone after punches', () => {
   let t: TestApp;
@@ -83,6 +83,21 @@ describe('Site timezone after punches', () => {
     const site = await createUnit(t.server, cookie, 'sites', { timezone: 'Asia/Kolkata' });
     await punch(await placedUser(site));
     await changeTimezone(site, 'Europe/London').expect(409);
+  });
+
+  it('locks it through a geofence made with the geofence API, and keeps it locked after that geofence is deactivated', async () => {
+    const site = await createUnit(t.server, cookie, 'sites', { timezone: 'Asia/Kolkata' });
+    const fence = bodyOf<{ id: string }>(
+      await apiPost(t.server, `/sites/${site}/geofences`).set('Cookie', cookie).send({ name: 'Gate', center: { lat: 18.5204, lng: 73.8567 } }).expect(201),
+    ).id;
+    await changeTimezone(site, 'Asia/Dubai').expect(200);
+    await changeTimezone(site, 'Asia/Kolkata').expect(200);
+
+    await punch(await placedUser(null), fence);
+    await changeTimezone(site, 'Asia/Dubai').expect(409);
+    await apiDelete(t.server, `/sites/${site}/geofences/${fence}`).set('Cookie', cookie).expect(204);
+    expect(problemOf(await changeTimezone(site, 'Asia/Dubai').expect(409)).type).toBe(problemType('site-timezone-locked'));
+    expect(await timezoneOf(site)).toBe('Asia/Kolkata');
   });
 
   it('still allows other edits, and sending the same timezone, after punches exist', async () => {

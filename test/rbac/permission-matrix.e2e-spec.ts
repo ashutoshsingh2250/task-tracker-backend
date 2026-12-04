@@ -27,6 +27,10 @@ const EXPECTED_HOLDERS: Record<string, Subject[]> = {
   'tasks:assign': ['TENANT_ADMIN', 'SITE_ADMIN', 'MANAGER'],
   'org:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER'],
   'org:write': ['TENANT_ADMIN', 'HR_ADMIN'],
+  'attendance:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER', 'EMPLOYEE'],
+  'attendance:configure': ['TENANT_ADMIN', 'HR_ADMIN'],
+  'geofences:write': ['TENANT_ADMIN', 'SITE_ADMIN'],
+  'settings:write': ['TENANT_ADMIN'],
 };
 
 function heldBy(subject: Subject): readonly Permission[] {
@@ -64,8 +68,43 @@ describe('Permission matrix: every system role against every route', () => {
   it('covers at least the admin and org structure routes', () => {
     const permissionRoutes = routes.filter((route) => route.access.kind === 'permission');
     expect(permissionRoutes.length).toBeGreaterThanOrEqual(30);
-    const orgRoutes = permissionRoutes.filter((route) => /\/(legal-entities|sites|departments|teams|org-tree)\b/.test(route.path));
+    const orgRoutes = permissionRoutes.filter((route) => /^\/(legal-entities|sites|departments|teams|org-tree)(\/:[A-Za-z]+)?$/.test(route.path));
     expect(orgRoutes).toHaveLength(21);
+  });
+
+  it('guards the attendance configuration routes: reads with org:read, writes with the configuration keys', () => {
+    const attendanceRoutes = routes
+      .filter((route) => /^\/(attendance-policy|shifts|shift-assignments|holidays)\b|^\/sites\/:siteId\/(geofences|attendance-policy)\b/.test(route.path))
+      .map((route) => `${route.method.toUpperCase()} ${route.path} ${route.access.kind === 'permission' ? route.access.permissions.join('+') : route.access.kind}`)
+      .sort();
+    expect(attendanceRoutes).toEqual(
+      [
+        'GET /attendance-policy org:read',
+        'PATCH /attendance-policy settings:write',
+        'GET /sites/:siteId/attendance-policy org:read',
+        'PATCH /sites/:siteId/attendance-policy attendance:configure',
+        'GET /sites/:siteId/geofences org:read',
+        'POST /sites/:siteId/geofences geofences:write',
+        'GET /sites/:siteId/geofences/:geofenceId org:read',
+        'PATCH /sites/:siteId/geofences/:geofenceId geofences:write',
+        'DELETE /sites/:siteId/geofences/:geofenceId geofences:write',
+        'GET /shifts org:read',
+        'POST /shifts attendance:configure',
+        'GET /shifts/:shiftId org:read',
+        'PATCH /shifts/:shiftId attendance:configure',
+        'DELETE /shifts/:shiftId attendance:configure',
+        'GET /shift-assignments attendance:read',
+        'POST /shift-assignments attendance:configure',
+        'POST /shift-assignments/bulk attendance:configure',
+        'PATCH /shift-assignments/:assignmentId attendance:configure',
+        'DELETE /shift-assignments/:assignmentId attendance:configure',
+        'GET /holidays org:read',
+        'POST /holidays attendance:configure',
+        'GET /holidays/:holidayId org:read',
+        'PATCH /holidays/:holidayId attendance:configure',
+        'DELETE /holidays/:holidayId attendance:configure',
+      ].sort(),
+    );
   });
 
   it('guards the user admin routes with users:read and users:write, and leaves the self-service ones to any signed-in user', () => {

@@ -94,7 +94,7 @@ describe('Org structure tenant isolation', () => {
 
   it('covers every org structure route', () => {
     const orgRoutes = registeredRoutes(t.app)
-      .filter((route) => /^\/(legal-entities|sites|departments|teams|org-tree)/.test(route.path))
+      .filter((route) => /^\/(legal-entities|sites|departments|teams|org-tree)(\/:[A-Za-z]+)?$/.test(route.path))
       .map((route) => `${route.method} ${route.path}`)
       .sort();
     expect(orgRoutes).toHaveLength(21);

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
-import { runInTenant } from '../../src/prisma/prisma.service.js';
+import { runInTenant, type TenantTransaction } from '../../src/prisma/prisma.service.js';
 import { appClient, ownerClient, seedTenantWithPunch } from './helpers.js';
 
 const TENANT_SETTING = "NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid";
@@ -213,6 +213,77 @@ describe('Migrations on a fresh database', () => {
     await expect(
       runInTenant(owner, tenant.id, (tx) => tx.department.update({ where: { id: first.id }, data: { parentId: first.id } })),
     ).rejects.toThrow(/departments_parent_not_self_check/);
+  });
+
+  it('constrains attendance configuration (migration attendance_config)', async () => {
+    const constraints = await owner.$queryRaw<{ name: string }[]>`
+      SELECT conname AS "name" FROM pg_constraint
+      WHERE conname IN ('shifts_timing_check', 'sites_attendance_policy_object_check', 'geofences_center_check',
+                        'geofences_radius_check', 'shift_assignments_dates_check')
+      ORDER BY conname`;
+    expect(constraints.map((c) => c.name)).toEqual([
+      'geofences_center_check',
+      'geofences_radius_check',
+      'shift_assignments_dates_check',
+      'shifts_timing_check',
+      'sites_attendance_policy_object_check',
+    ]);
+
+    const indexes = await owner.$queryRaw<{ name: string; definition: string }[]>`
+      SELECT c.relname AS "name", pg_get_indexdef(i.indexrelid) AS "definition"
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE c.relname IN ('shifts_unique_name', 'holidays_unique_scope_date', 'shifts_tenantId_name_key', 'shift_assignments_tenantId_shiftId_idx')
+      ORDER BY c.relname`;
+    const byName = Object.fromEntries(indexes.map((i) => [i.name, i.definition]));
+    expect(Object.keys(byName).sort()).toEqual(['holidays_unique_scope_date', 'shift_assignments_tenantId_shiftId_idx', 'shifts_unique_name']);
+    expect(byName.shifts_unique_name).toContain('UNIQUE');
+    expect(byName.shifts_unique_name).toContain('WHERE ("deletedAt" IS NULL)');
+    expect(byName.holidays_unique_scope_date).toContain('UNIQUE');
+    expect(byName.holidays_unique_scope_date).toContain('NULLS NOT DISTINCT');
+  });
+
+  it('rejects invalid attendance rows, a duplicate holiday per scope and date, and allows reusing a deactivated shift name', async () => {
+    const { tenant, user } = await seedTenantWithPunch(owner);
+    const tenantId = tenant.id;
+    const inTenant = <T>(fn: (tx: TenantTransaction) => Promise<T>) => runInTenant(owner, tenantId, fn);
+    const site = await inTenant((tx) => tx.site.create({ data: { tenantId, name: 'Plant', timezone: 'UTC' } }));
+    const shift = (data: { name?: string; startMinute?: number; endMinute?: number; breakMinutes?: number; deletedAt?: Date }) =>
+      inTenant((tx) => tx.shift.create({ data: { tenantId, name: 'Day', startMinute: 540, endMinute: 1020, weeklyOff: [], ...data } }));
+
+    await expect(shift({ name: 'Equal', startMinute: 600, endMinute: 600 })).rejects.toThrow(/shifts_timing_check/);
+    await expect(shift({ name: 'Late', endMinute: 1440 })).rejects.toThrow(/shifts_timing_check/);
+    await expect(shift({ name: 'Negative', breakMinutes: -1 })).rejects.toThrow(/shifts_timing_check/);
+    const day = await shift({ name: 'Day', deletedAt: new Date() });
+    await shift({ name: 'Day' });
+    await expect(shift({ name: 'Day' })).rejects.toThrow(/shifts_unique_name|Unique constraint/);
+
+    await expect(
+      inTenant((tx) => tx.geofence.create({ data: { tenantId, siteId: site.id, name: 'Far', centerLat: 91, centerLng: 0 } })),
+    ).rejects.toThrow(/geofences_center_check|numeric field overflow/);
+    await expect(
+      inTenant((tx) => tx.geofence.create({ data: { tenantId, siteId: site.id, name: 'Far', centerLat: 0, centerLng: -180.5 } })),
+    ).rejects.toThrow(/geofences_center_check/);
+    await expect(
+      inTenant((tx) => tx.geofence.create({ data: { tenantId, siteId: site.id, name: 'Tiny', centerLat: 0, centerLng: 0, radiusM: 19 } })),
+    ).rejects.toThrow(/geofences_radius_check/);
+    await expect(inTenant((tx) => tx.site.update({ where: { id: site.id }, data: { attendancePolicy: [1, 2] } }))).rejects.toThrow(
+      /sites_attendance_policy_object_check/,
+    );
+
+    await expect(
+      inTenant((tx) =>
+        tx.shiftAssignment.create({
+          data: { tenantId, userId: user.id, shiftId: day.id, startDate: new Date('2030-01-10'), endDate: new Date('2030-01-09') },
+        }),
+      ),
+    ).rejects.toThrow(/shift_assignments_dates_check/);
+
+    const holiday = (siteId: string | null) =>
+      inTenant((tx) => tx.holiday.create({ data: { tenantId, siteId, name: 'Holiday', date: new Date('2030-01-26') } }));
+    await holiday(null);
+    await holiday(site.id);
+    await expect(holiday(null)).rejects.toThrow(/holidays_unique_scope_date|Unique constraint/);
+    await expect(holiday(site.id)).rejects.toThrow(/holidays_unique_scope_date|Unique constraint/);
   });
 
   it('keeps import plans per tenant, applied plans without a file hash, and app_user cannot delete them (migrations user_admin and user_import_hash_retention)', async () => {
