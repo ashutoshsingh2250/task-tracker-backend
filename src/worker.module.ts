@@ -20,6 +20,9 @@ import { ConfigModule } from './config/config.module.js';
 import type { Env } from './config/env.js';
 import type { Secrets } from './config/secrets.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { EmailInvitationSender, INVITATION_SENDER, InvitationService, USER_INVITATION_QUEUE } from './users/invitation/invitation.js';
+import { InvitationProcessor } from './users/invitation/invitation.processor.js';
+import { UsersRepository } from './users/users.repository.js';
 
 const SMTP_TRANSPORT = Symbol('SMTP_TRANSPORT');
 
@@ -32,7 +35,7 @@ export class WorkerModule {
         LoggerModule.forRoot(loggerParams(env)),
         ConfigModule.forRoot(env, secrets),
         BullModule.forRoot({ connection: { url: env.REDIS_URL } }),
-        BullModule.registerQueue({ name: OTP_DELIVERY_QUEUE }, { name: SECURITY_NOTICE_QUEUE }),
+        BullModule.registerQueue({ name: OTP_DELIVERY_QUEUE }, { name: SECURITY_NOTICE_QUEUE }, { name: USER_INVITATION_QUEUE }),
         PrismaModule.forRoot(env.DATABASE_URL),
       ],
       providers: [
@@ -51,12 +54,20 @@ export class WorkerModule {
           inject: [SMTP_TRANSPORT],
           useFactory: (transport: ReturnType<typeof createSmtpTransport>) => new EmailSecurityNoticeSender(transport, env.SMTP_FROM),
         },
+        {
+          provide: INVITATION_SENDER,
+          inject: [SMTP_TRANSPORT],
+          useFactory: (transport: ReturnType<typeof createSmtpTransport>) => new EmailInvitationSender(transport, env.SMTP_FROM),
+        },
         AuthRepository,
         KeyedHasher,
         OtpDeliveryService,
         OtpDeliveryProcessor,
         SecurityNoticeService,
         SecurityNoticeProcessor,
+        UsersRepository,
+        InvitationService,
+        InvitationProcessor,
       ],
     };
   }
