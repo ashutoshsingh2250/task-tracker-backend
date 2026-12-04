@@ -176,6 +176,43 @@ describe('Migrations on a fresh database', () => {
     ).rejects.toThrow(/roles_system_key_check/);
   });
 
+  it('makes org unit names unique among live siblings only (migration org_structure)', async () => {
+    const indexes = await owner.$queryRaw<{ name: string; definition: string }[]>`
+      SELECT c.relname AS "name", pg_get_indexdef(i.indexrelid) AS "definition"
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE c.relname IN ('legal_entities_unique_name', 'sites_unique_name', 'departments_unique_name', 'teams_unique_name')
+      ORDER BY c.relname`;
+    expect(indexes.map((i) => i.name)).toEqual([
+      'departments_unique_name',
+      'legal_entities_unique_name',
+      'sites_unique_name',
+      'teams_unique_name',
+    ]);
+    for (const index of indexes) {
+      expect(index.definition).toContain('UNIQUE');
+      expect(index.definition).toContain('WHERE ("deletedAt" IS NULL)');
+      expect(index.definition.includes('NULLS NOT DISTINCT')).toBe(index.name !== 'legal_entities_unique_name');
+    }
+
+    const [check] = await owner.$queryRaw<{ definition: string }[]>`
+      SELECT pg_get_constraintdef(oid) AS "definition" FROM pg_constraint WHERE conname = 'departments_parent_not_self_check'`;
+    expect(check.definition).toContain('IS DISTINCT FROM');
+  });
+
+  it('rejects a live duplicate name and a self-parented department, and allows reusing a deactivated name', async () => {
+    const { tenant } = await seedTenantWithPunch(owner);
+    const department = (name: string, deletedAt: Date | null = null) =>
+      runInTenant(owner, tenant.id, (tx) => tx.department.create({ data: { tenantId: tenant.id, name, deletedAt } }));
+
+    const first = await department('Finance');
+    await expect(department('Finance')).rejects.toThrow(/departments_unique_name|Unique constraint/);
+    await department('Archive', new Date());
+    await expect(department('Archive')).resolves.toMatchObject({ name: 'Archive' });
+    await expect(
+      runInTenant(owner, tenant.id, (tx) => tx.department.update({ where: { id: first.id }, data: { parentId: first.id } })),
+    ).rejects.toThrow(/departments_parent_not_self_check/);
+  });
+
   it('defines tenant_id_for_slug as a narrow SECURITY DEFINER function that only app_user can run', async () => {
     const [fn] = await owner.$queryRaw<
       {

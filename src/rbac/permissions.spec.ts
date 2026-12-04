@@ -22,6 +22,8 @@ const SPEC_KEYS = [
   'audit:read',
   'settings:write',
   'billing:manage',
+  'org:read',
+  'org:write',
 ];
 
 describe('permission catalog', () => {
@@ -59,5 +61,12 @@ describe('system roles', () => {
     for (const key of ['roles:manage', 'settings:write', 'billing:manage', 'audit:read'] as const) {
       expect(others.filter((role) => role.permissions.includes(key))).toEqual([]);
     }
+  });
+
+  it('lets Tenant Admin and HR Admin change org structure, and Site Admin and Manager only read it', () => {
+    const holders = (key: 'org:read' | 'org:write') =>
+      SYSTEM_ROLES.filter((role) => role.permissions.includes(key)).map((role) => role.key);
+    expect(holders('org:read')).toEqual(['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER']);
+    expect(holders('org:write')).toEqual(['TENANT_ADMIN', 'HR_ADMIN']);
   });
 });

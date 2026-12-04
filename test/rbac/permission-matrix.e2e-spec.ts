@@ -24,6 +24,8 @@ const EXPECTED_HOLDERS: Record<string, Subject[]> = {
   'tasks:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER', 'EMPLOYEE'],
   'tasks:write': ['TENANT_ADMIN', 'SITE_ADMIN', 'MANAGER', 'EMPLOYEE'],
   'tasks:assign': ['TENANT_ADMIN', 'SITE_ADMIN', 'MANAGER'],
+  'org:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER'],
+  'org:write': ['TENANT_ADMIN', 'HR_ADMIN'],
 };
 
 function heldBy(subject: Subject): readonly Permission[] {
@@ -58,9 +60,11 @@ describe('Permission matrix: every system role against every route', () => {
     await Promise.all([t.close(), owner.$disconnect()]);
   });
 
-  it('covers at least the admin routes', () => {
+  it('covers at least the admin and org structure routes', () => {
     const permissionRoutes = routes.filter((route) => route.access.kind === 'permission');
-    expect(permissionRoutes.length).toBeGreaterThanOrEqual(9);
+    expect(permissionRoutes.length).toBeGreaterThanOrEqual(30);
+    const orgRoutes = permissionRoutes.filter((route) => /\/(legal-entities|sites|departments|teams|org-tree)\b/.test(route.path));
+    expect(orgRoutes).toHaveLength(21);
   });
 
   it.each(SUBJECTS)('%s reaches exactly the permission routes its role allows', async (subject) => {

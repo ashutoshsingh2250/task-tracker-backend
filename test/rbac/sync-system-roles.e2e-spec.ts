@@ -54,6 +54,43 @@ describe('roles:sync backfill (owner role)', () => {
     expect(after.permissions).not.toContain('billing:manage');
   });
 
+  it('adds keys that were added to a system role definition, keeping the role and its assignments', async () => {
+    const legacy = await seedLegacyTenant(owner);
+    await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    const user = await seedUser(owner, legacy.id);
+    // A tenant seeded before deliverable 6: no system role has org:read or org:write.
+    const hrAdminId = await runInTenant(owner, legacy.id, async (tx) => {
+      await tx.rolePermission.deleteMany({ where: { permission: { in: ['org:read', 'org:write'] } } });
+      const hrAdmin = await tx.role.findFirstOrThrow({ where: { systemKey: 'HR_ADMIN' } });
+      await tx.roleAssignment.create({ data: { tenantId: legacy.id, userId: user.id, roleId: hrAdmin.id, scope: 'TENANT' } });
+      return hrAdmin.id;
+    });
+
+    const [report] = await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    expect(report.updated.sort()).toEqual(['HR_ADMIN', 'MANAGER', 'SITE_ADMIN', 'TENANT_ADMIN']);
+    const holders = await runInTenant(owner, legacy.id, (tx) =>
+      tx.rolePermission.findMany({
+        where: { permission: { in: ['org:read', 'org:write'] } },
+        select: { permission: true, role: { select: { systemKey: true } } },
+      }),
+    );
+    const keysWith = (permission: string) =>
+      holders.filter((h) => h.permission === permission).map((h) => h.role.systemKey).sort();
+    expect(keysWith('org:read')).toEqual(['HR_ADMIN', 'MANAGER', 'SITE_ADMIN', 'TENANT_ADMIN']);
+    expect(keysWith('org:write')).toEqual(['HR_ADMIN', 'TENANT_ADMIN']);
+
+    const assignment = await runInTenant(owner, legacy.id, (tx) =>
+      tx.roleAssignment.findFirst({ where: { userId: user.id, roleId: hrAdminId, scope: 'TENANT' } }),
+    );
+    expect(assignment).not.toBeNull();
+    const audit = await runInTenant(owner, legacy.id, (tx) =>
+      tx.auditLog.findFirstOrThrow({ where: { action: 'role.updated', entityId: hrAdminId } }),
+    );
+    const { before, after } = audit as unknown as { before: { permissions: string[] }; after: { permissions: string[] } };
+    expect(before.permissions).not.toContain('org:write');
+    expect(after.permissions).toEqual(expect.arrayContaining(['org:read', 'org:write']));
+  });
+
   it('makes an existing user the Tenant Admin when asked', async () => {
     const legacy = await seedLegacyTenant(owner);
     const user = await seedUser(owner, legacy.id);

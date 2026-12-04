@@ -113,7 +113,7 @@ describe('Admin: roles and role assignments', () => {
         .expect(409);
       expect(problemOf(response).type).toBe(problemType('system-role-immutable'));
       const unchanged = await runInTenant(owner, tenant.id, (tx) => tx.rolePermission.count({ where: { roleId: managerRole } }));
-      expect(unchanged).toBe(9);
+      expect(unchanged).toBe(10);
     });
   });
 
@@ -488,7 +488,7 @@ describe('GET /auth/me', () => {
     );
     expect(me.userId).toBe(actor.user.id);
     expect(me.permissions).toEqual(
-      ['attendance:approve', 'attendance:read', 'attendance:write', 'leave:approve', 'leave:read', 'reports:read', 'tasks:assign', 'tasks:read', 'tasks:write', 'users:read'],
+      ['attendance:approve', 'attendance:read', 'attendance:write', 'leave:approve', 'leave:read', 'org:read', 'reports:read', 'tasks:assign', 'tasks:read', 'tasks:write', 'users:read'],
     );
     expect(me.grants.map((g) => [g.systemKey, g.scope, g.scopeId])).toEqual([
       ['MANAGER', 'TEAM', org.teamA.id],

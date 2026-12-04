@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { RoleScope } from '../generated/prisma/client.js';
-import { Access, type Grant, grantCoversTarget, grantCoversUser, type ScopeTarget, type UserPlacement } from './access.js';
+import {
+  Access,
+  type Grant,
+  grantCoversTarget,
+  grantCoversUnit,
+  grantCoversUser,
+  type OrgUnit,
+  type ScopeTarget,
+  type UserPlacement,
+} from './access.js';
 import type { Permission } from './permissions.js';
 
 const ACTOR = 'actor';
@@ -9,8 +18,15 @@ function grant(scope: RoleScope, scopeId: string | null = null, permissions: Per
   return { assignmentId: 'a', roleId: 'r', roleName: 'Role', systemKey: null, scope, scopeId, permissions };
 }
 
-const user: UserPlacement = { id: 'u1', siteId: 'site-1', legalEntityId: 'le-1', departmentId: 'dept-1', teamId: 'team-1' };
-const unplaced: UserPlacement = { id: 'u2', siteId: null, legalEntityId: null, departmentId: null, teamId: null };
+const user: UserPlacement = {
+  id: 'u1',
+  siteId: 'site-1',
+  legalEntityId: 'le-1',
+  departmentId: 'dept-1',
+  departmentPath: ['dept-1', 'dept-root'],
+  teamId: 'team-1',
+};
+const unplaced: UserPlacement = { id: 'u2', siteId: null, legalEntityId: null, departmentId: null, departmentPath: [], teamId: null };
 
 describe('grantCoversUser', () => {
   it.each([
@@ -20,6 +36,7 @@ describe('grantCoversUser', () => {
     ['SITE', 'site-1', true],
     ['SITE', 'site-2', false],
     ['DEPARTMENT', 'dept-1', true],
+    ['DEPARTMENT', 'dept-root', true],
     ['DEPARTMENT', 'dept-2', false],
     ['TEAM', 'team-1', true],
     ['TEAM', 'team-2', false],
@@ -46,7 +63,8 @@ describe('grantCoversUser', () => {
 
 describe('grantCoversTarget', () => {
   const site: ScopeTarget = { scope: 'SITE', scopeId: 'site-1', legalEntityId: 'le-1' };
-  const team: ScopeTarget = { scope: 'TEAM', scopeId: 'team-1', departmentId: 'dept-1' };
+  const team: ScopeTarget = { scope: 'TEAM', scopeId: 'team-1', departmentPath: ['dept-1', 'dept-root'] };
+  const subDepartment: ScopeTarget = { scope: 'DEPARTMENT', scopeId: 'dept-1', departmentPath: ['dept-1', 'dept-root'] };
 
   it('lets a tenant grant cover every target', () => {
     for (const target of [site, team, { scope: 'TENANT', scopeId: null }, { scope: 'REPORTS', scopeId: null }] as ScopeTarget[]) {
@@ -62,11 +80,19 @@ describe('grantCoversTarget', () => {
     expect(grantCoversTarget(grant('TEAM', 'team-1'), site, true)).toBe(false);
   });
 
-  it('covers a team from the same team or its department only', () => {
+  it('covers a team from the same team or a department above it only', () => {
     expect(grantCoversTarget(grant('TEAM', 'team-1'), team, true)).toBe(true);
     expect(grantCoversTarget(grant('DEPARTMENT', 'dept-1'), team, true)).toBe(true);
+    expect(grantCoversTarget(grant('DEPARTMENT', 'dept-root'), team, true)).toBe(true);
     expect(grantCoversTarget(grant('DEPARTMENT', 'dept-2'), team, true)).toBe(false);
     expect(grantCoversTarget(grant('SITE', 'site-1'), team, true)).toBe(false);
+  });
+
+  it('covers a department from itself or an ancestor, never from a subdepartment', () => {
+    expect(grantCoversTarget(grant('DEPARTMENT', 'dept-1'), subDepartment, true)).toBe(true);
+    expect(grantCoversTarget(grant('DEPARTMENT', 'dept-root'), subDepartment, true)).toBe(true);
+    const root: ScopeTarget = { scope: 'DEPARTMENT', scopeId: 'dept-root', departmentPath: ['dept-root'] };
+    expect(grantCoversTarget(grant('DEPARTMENT', 'dept-1'), root, true)).toBe(false);
   });
 
   it('does not let a narrower grant cover a broader target', () => {
@@ -79,6 +105,41 @@ describe('grantCoversTarget', () => {
     expect(grantCoversTarget(grant('SITE', 'site-1'), { scope: 'SELF', scopeId: null }, true)).toBe(true);
     expect(grantCoversTarget(grant('SITE', 'site-1'), { scope: 'SELF', scopeId: null }, false)).toBe(false);
     expect(grantCoversTarget(grant('SITE', 'site-1'), { scope: 'REPORTS', scopeId: null }, true)).toBe(false);
+  });
+});
+
+describe('grantCoversUnit', () => {
+  const entity: OrgUnit = { kind: 'LEGAL_ENTITY', id: 'le-1' };
+  const site: OrgUnit = { kind: 'SITE', id: 'site-1', legalEntityId: 'le-1' };
+  const looseSite: OrgUnit = { kind: 'SITE', id: 'site-2', legalEntityId: null };
+  const department: OrgUnit = { kind: 'DEPARTMENT', id: 'dept-1', departmentPath: ['dept-1', 'dept-root'] };
+  const team: OrgUnit = { kind: 'TEAM', id: 'team-1', departmentPath: ['dept-1', 'dept-root'] };
+  const looseTeam: OrgUnit = { kind: 'TEAM', id: 'team-2', departmentPath: [] };
+  const all = [entity, site, looseSite, department, team, looseTeam];
+  const covered = (g: Grant) => all.filter((unit) => grantCoversUnit(g, unit)).map((unit) => unit.id);
+
+  it('reaches every unit from tenant scope', () => {
+    expect(covered(grant('TENANT'))).toEqual(all.map((unit) => unit.id));
+  });
+
+  it('reaches a legal entity and its sites from legal entity scope', () => {
+    expect(covered(grant('LEGAL_ENTITY', 'le-1'))).toEqual(['le-1', 'site-1']);
+  });
+
+  it('reaches only the site from site scope', () => {
+    expect(covered(grant('SITE', 'site-1'))).toEqual(['site-1']);
+  });
+
+  it('reaches a department, its subdepartments, and their teams from department scope', () => {
+    expect(covered(grant('DEPARTMENT', 'dept-root'))).toEqual(['dept-1', 'team-1']);
+    expect(covered(grant('DEPARTMENT', 'dept-1'))).toEqual(['dept-1', 'team-1']);
+    expect(covered(grant('DEPARTMENT', 'dept-9'))).toEqual([]);
+  });
+
+  it('reaches only the team from team scope, and nothing from SELF or REPORTS', () => {
+    expect(covered(grant('TEAM', 'team-1'))).toEqual(['team-1']);
+    expect(covered(grant('SELF'))).toEqual([]);
+    expect(covered(grant('REPORTS'))).toEqual([]);
   });
 });
 
