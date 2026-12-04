@@ -173,6 +173,11 @@ enum OtpChannel {
   SMS
 }
 
+enum UserImportStatus {
+  VALIDATED
+  APPLIED
+}
+
 // ---------------------------------------------------------------- tenant and organization
 
 model Tenant {
@@ -215,6 +220,7 @@ model Tenant {
   pushSubscriptions      PushSubscription[]
   otpCodes               OtpCode[]
   mfaRecoveryCodes       MfaRecoveryCode[]
+  userImports            UserImport[]
   auditLogs              AuditLog[]
 
   @@map("tenants")
@@ -326,30 +332,31 @@ model Team {
 // ---------------------------------------------------------------- users and access
 
 model User {
-  id                String     @id @default(uuid()) @db.Uuid
-  tenantId          String     @db.Uuid
-  email             String
-  phone             String?
-  name              String
-  employeeCode      String?
-  status            UserStatus @default(INVITED)
-  locale            String     @default("en")
-  timezone          String?
-  siteId            String?    @db.Uuid
-  departmentId      String?    @db.Uuid
-  teamId            String?    @db.Uuid
-  managerId         String?    @db.Uuid
-  passwordHash      String?
-  failedLoginCount  Int        @default(0)
-  lockedAt          DateTime?  @db.Timestamptz
-  mfaSecretEnc      Bytes? // encrypted at the application layer
-  mfaEnabledAt      DateTime?  @db.Timestamptz
-  mfaLastUsedStep   Int? // TOTP time step of the last accepted code, so a code cannot be replayed
-  consentVersion    String?
-  consentAt         DateTime?  @db.Timestamptz
-  notificationPrefs Json       @default("{}") // per-channel opt-outs; security notices ignore them
-  createdAt         DateTime   @default(now()) @db.Timestamptz
-  updatedAt         DateTime   @updatedAt @db.Timestamptz
+  id                  String     @id @default(uuid()) @db.Uuid
+  tenantId            String     @db.Uuid
+  email               String
+  phone               String?
+  name                String
+  employeeCode        String?
+  status              UserStatus @default(INVITED)
+  locale              String     @default("en")
+  timezone            String?
+  siteId              String?    @db.Uuid
+  departmentId        String?    @db.Uuid
+  teamId              String?    @db.Uuid
+  managerId           String?    @db.Uuid
+  passwordHash        String?
+  failedLoginCount    Int        @default(0)
+  lockedAt            DateTime?  @db.Timestamptz
+  mfaSecretEnc        Bytes? // encrypted at the application layer
+  mfaEnabledAt        DateTime?  @db.Timestamptz
+  mfaLastUsedStep     Int? // TOTP time step of the last accepted code, so a code cannot be replayed
+  consentVersion      String?
+  consentAt           DateTime?  @db.Timestamptz
+  notificationPrefs   Json       @default("{}") // per-channel opt-outs; security notices ignore them
+  invitationExpiresAt DateTime?  @db.Timestamptz // INVITED users only; null means no expiry (first admin from tenant:create)
+  createdAt           DateTime   @default(now()) @db.Timestamptz
+  updatedAt           DateTime   @updatedAt @db.Timestamptz
 
   tenant       Tenant      @relation(fields: [tenantId], references: [id])
   site         Site?       @relation(fields: [siteId], references: [id])
@@ -376,6 +383,7 @@ model User {
   taskActivities         TaskActivity[]
   timeEntries            TimeEntry[]             @relation("timeEntryOwner")
   timeEntryApprovals     TimeEntry[]             @relation("timeEntryApprover")
+  userImports            UserImport[]
   notifications          Notification[]
   sessions               Session[]
   pushSubscriptions      PushSubscription[]
@@ -502,6 +510,28 @@ model MfaRecoveryCode {
 
   @@index([tenantId, userId])
   @@map("mfa_recovery_codes")
+}
+
+// A validated CSV import plan. Holds the file's hash and counts, never the file or its rows.
+model UserImport {
+  id           String           @id @default(uuid()) @db.Uuid
+  tenantId     String           @db.Uuid
+  createdById  String           @db.Uuid
+  fileSha256   String? // cleared when the plan is applied or expires; CHECK: an applied plan has none
+  rowCount     Int
+  errorCount   Int
+  status       UserImportStatus @default(VALIDATED)
+  expiresAt    DateTime         @db.Timestamptz
+  appliedAt    DateTime?        @db.Timestamptz
+  createdCount Int?
+  createdAt    DateTime         @default(now()) @db.Timestamptz
+  updatedAt    DateTime         @updatedAt @db.Timestamptz
+
+  tenant    Tenant @relation(fields: [tenantId], references: [id])
+  createdBy User   @relation(fields: [createdById], references: [id])
+
+  @@index([tenantId, createdById])
+  @@map("user_imports")
 }
 
 // ---------------------------------------------------------------- attendance
