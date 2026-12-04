@@ -19,6 +19,8 @@ export interface UserPlacement {
   siteId: string | null;
   legalEntityId: string | null;
   departmentId: string | null;
+  /** The user's department followed by its ancestors; empty without a department. */
+  departmentPath: readonly string[];
   teamId: string | null;
 }
 
@@ -28,9 +30,20 @@ export interface ScopeTarget {
   scopeId: string | null;
   /** For a SITE target: the site's legal entity. */
   legalEntityId?: string | null;
-  /** For a TEAM target: the team's department. */
-  departmentId?: string | null;
+  /** For a DEPARTMENT target: the department and its ancestors. For a TEAM target: the team's department and its ancestors. */
+  departmentPath?: readonly string[];
 }
+
+/** A legal entity, site, department, or team, with the parents a broader grant can cover. */
+export type OrgUnit =
+  | { kind: 'LEGAL_ENTITY'; id: string }
+  | { kind: 'SITE'; id: string; legalEntityId: string | null }
+  /** departmentPath: the department itself, then its ancestors. */
+  | { kind: 'DEPARTMENT'; id: string; departmentPath: readonly string[] }
+  /** departmentPath: the team's department, then its ancestors; empty without a department. */
+  | { kind: 'TEAM'; id: string; departmentPath: readonly string[] };
+
+export type OrgUnitKind = OrgUnit['kind'];
 
 export const SCOPES_WITHOUT_TARGET: ReadonlySet<RoleScope> = new Set(['TENANT', 'SELF', 'REPORTS']);
 
@@ -80,13 +93,41 @@ export function grantCoversUser(
     case 'SITE':
       return user.siteId !== null && user.siteId === grant.scopeId;
     case 'DEPARTMENT':
-      return user.departmentId !== null && user.departmentId === grant.scopeId;
+      return grant.scopeId !== null && user.departmentPath.includes(grant.scopeId);
     case 'TEAM':
       return user.teamId !== null && user.teamId === grant.scopeId;
     case 'SELF':
       return user.id === actorId;
     case 'REPORTS':
       return reportIds.has(user.id);
+  }
+}
+
+/**
+ * Whether a grant reaches an org unit through the org tree: a legal entity covers its sites, and a department
+ * covers its subdepartments and their teams. SELF and REPORTS grants reach no unit this way (see
+ * ScopeService.orgVisibility for what they let a user read).
+ */
+export function grantCoversUnit(grant: Grant, unit: OrgUnit): boolean {
+  switch (grant.scope) {
+    case 'TENANT':
+      return true;
+    case 'LEGAL_ENTITY':
+      return (
+        (unit.kind === 'LEGAL_ENTITY' && unit.id === grant.scopeId) ||
+        (unit.kind === 'SITE' && unit.legalEntityId !== null && unit.legalEntityId === grant.scopeId)
+      );
+    case 'SITE':
+      return unit.kind === 'SITE' && unit.id === grant.scopeId;
+    case 'DEPARTMENT':
+      return (
+        (unit.kind === 'DEPARTMENT' || unit.kind === 'TEAM') && grant.scopeId !== null && unit.departmentPath.includes(grant.scopeId)
+      );
+    case 'TEAM':
+      return unit.kind === 'TEAM' && unit.id === grant.scopeId;
+    case 'SELF':
+    case 'REPORTS':
+      return false;
   }
 }
 
@@ -112,12 +153,14 @@ export function grantCoversTarget(grant: Grant, target: ScopeTarget, assigneeCov
         (grant.scope === 'SITE' && grant.scopeId === target.scopeId) ||
         (grant.scope === 'LEGAL_ENTITY' && target.legalEntityId != null && grant.scopeId === target.legalEntityId)
       );
-    case 'DEPARTMENT':
-      return grant.scope === 'DEPARTMENT' && grant.scopeId === target.scopeId;
+    case 'DEPARTMENT': {
+      const path = target.departmentPath ?? [target.scopeId];
+      return grant.scope === 'DEPARTMENT' && grant.scopeId !== null && path.includes(grant.scopeId);
+    }
     case 'TEAM':
       return (
         (grant.scope === 'TEAM' && grant.scopeId === target.scopeId) ||
-        (grant.scope === 'DEPARTMENT' && target.departmentId != null && grant.scopeId === target.departmentId)
+        (grant.scope === 'DEPARTMENT' && grant.scopeId !== null && (target.departmentPath ?? []).includes(grant.scopeId))
       );
   }
 }

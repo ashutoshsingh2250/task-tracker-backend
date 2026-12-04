@@ -9,6 +9,8 @@ export interface DomainErrorOptions {
   title: string;
   detail?: string;
   headers?: Record<string, string>;
+  /** Extra Problem Details members (RFC 9457 Section 3.2). Must not clash with the standard members. */
+  extensions?: Record<string, unknown>;
 }
 
 /** Base class for errors the API reports to clients. The global filter maps them to Problem Details. */
@@ -18,6 +20,7 @@ export class DomainError extends Error {
   readonly title: string;
   readonly detail?: string;
   readonly headers: Record<string, string>;
+  readonly extensions: Record<string, unknown>;
 
   constructor(options: DomainErrorOptions) {
     super(options.title);
@@ -27,6 +30,7 @@ export class DomainError extends Error {
     this.title = options.title;
     this.detail = options.detail;
     this.headers = options.headers ?? {};
+    this.extensions = options.extensions ?? {};
   }
 }
 

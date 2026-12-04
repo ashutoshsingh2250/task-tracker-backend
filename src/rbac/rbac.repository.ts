@@ -72,8 +72,38 @@ export class RbacRepository {
       siteId: user.siteId,
       legalEntityId: user.site?.legalEntityId ?? null,
       departmentId: user.departmentId,
+      departmentPath: user.departmentId ? await this.departmentPath(tx, user.departmentId) : [],
       teamId: user.teamId,
     };
+  }
+
+  /** A department followed by its ancestors, nearest first. Stops at a cycle. */
+  async departmentPath(tx: TenantTransaction, departmentId: string): Promise<string[]> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      WITH RECURSIVE up AS (
+        SELECT d.id, d."parentId", 0 AS depth, ARRAY[d.id] AS seen FROM departments d WHERE d.id = ${departmentId}::uuid
+        UNION ALL
+        SELECT p.id, p."parentId", up.depth + 1, up.seen || p.id
+        FROM departments p JOIN up ON p.id = up."parentId"
+        WHERE NOT p.id = ANY(up.seen)
+      )
+      SELECT id::text AS id FROM up ORDER BY depth`;
+    return rows.map((row) => row.id);
+  }
+
+  /** The departments and all their subdepartments. UNION stops at a cycle. */
+  async departmentSubtree(tx: TenantTransaction, rootIds: readonly string[]): Promise<string[]> {
+    if (rootIds.length === 0) {
+      return [];
+    }
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      WITH RECURSIVE down AS (
+        SELECT d.id FROM departments d WHERE d.id = ANY(${[...rootIds]}::uuid[])
+        UNION
+        SELECT c.id FROM departments c JOIN down ON c."parentId" = down.id
+      )
+      SELECT id::text AS id FROM down`;
+    return rows.map((row) => row.id);
   }
 
   findUserSummary(tx: TenantTransaction, userId: string) {
@@ -92,20 +122,41 @@ export class RbacRepository {
     return rows.map((row) => row.id);
   }
 
-  findSite(tx: TenantTransaction, siteId: string) {
-    return tx.site.findUnique({ where: { id: siteId }, select: { id: true, legalEntityId: true } });
+  // The four lookups below find live (not deactivated) units and hold a share lock on the row until the
+  // transaction ends, so a concurrent deactivation waits and then sees what was added (org delete guards).
+
+  async findSite(tx: TenantTransaction, siteId: string): Promise<{ id: string; legalEntityId: string | null } | null> {
+    const [row] = await tx.$queryRaw<{ id: string; legalEntityId: string | null }[]>`
+      SELECT id::text AS id, "legalEntityId"::text AS "legalEntityId" FROM sites
+      WHERE id = ${siteId}::uuid AND "deletedAt" IS NULL FOR SHARE`;
+    return row ?? null;
   }
 
-  findTeam(tx: TenantTransaction, teamId: string) {
-    return tx.team.findUnique({ where: { id: teamId }, select: { id: true, departmentId: true } });
+  async findTeam(tx: TenantTransaction, teamId: string): Promise<{ id: string; departmentId: string | null } | null> {
+    const [row] = await tx.$queryRaw<{ id: string; departmentId: string | null }[]>`
+      SELECT id::text AS id, "departmentId"::text AS "departmentId" FROM teams
+      WHERE id = ${teamId}::uuid AND "deletedAt" IS NULL FOR SHARE`;
+    return row ?? null;
   }
 
-  findLegalEntity(tx: TenantTransaction, legalEntityId: string) {
-    return tx.legalEntity.findUnique({ where: { id: legalEntityId }, select: { id: true } });
+  async findLegalEntity(tx: TenantTransaction, legalEntityId: string): Promise<{ id: string } | null> {
+    const [row] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text AS id FROM legal_entities WHERE id = ${legalEntityId}::uuid AND "deletedAt" IS NULL FOR SHARE`;
+    return row ?? null;
   }
 
-  findDepartment(tx: TenantTransaction, departmentId: string) {
-    return tx.department.findUnique({ where: { id: departmentId }, select: { id: true } });
+  async findDepartment(tx: TenantTransaction, departmentId: string): Promise<{ id: string } | null> {
+    const [row] = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text AS id FROM departments WHERE id = ${departmentId}::uuid AND "deletedAt" IS NULL FOR SHARE`;
+    return row ?? null;
+  }
+
+  /** Where the given users are placed, for what SELF and REPORTS grants let a user read. */
+  placementsOf(tx: TenantTransaction, userIds: readonly string[]) {
+    return tx.user.findMany({
+      where: { id: { in: [...userIds] } },
+      select: { siteId: true, departmentId: true, teamId: true },
+    });
   }
 
   listRoles(tx: TenantTransaction): Promise<RoleRecord[]> {

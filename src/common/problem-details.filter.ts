@@ -12,6 +12,7 @@ export interface ProblemDetails {
   instance: string;
   errors?: FieldError[];
   requestId?: string;
+  [extension: string]: unknown;
 }
 
 function detailOf(exception: HttpException, title: string): string | undefined {
@@ -39,6 +40,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     let headers: Record<string, string> = {};
     if (exception instanceof DomainError) {
       problem = {
+        ...exception.extensions,
         type: `${PROBLEM_TYPE_PREFIX}${exception.code}`,
         title: exception.title,
         status: exception.status,

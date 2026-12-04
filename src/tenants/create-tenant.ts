@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { normalizeIdentifier } from '../auth/identifier.js';
 import { writeAudit } from '../audit/audit.repository.js';
+import { isIanaTimezone } from '../common/timezone.js';
 import type { PrismaClient, Tenant } from '../generated/prisma/client.js';
 import { runInTenant } from '../prisma/prisma.service.js';
 import { assignTenantAdmin, seedSystemRoles } from '../rbac/seed-system-roles.js';
@@ -54,19 +55,6 @@ export function validateTenantInput(input: CreateTenantInput): CreateTenantInput
     validated.admin = { email: identifier.email, name: adminName };
   }
   return validated;
-}
-
-// Intl.supportedValuesOf lists only ICU's canonical names (Asia/Calcutta, not Asia/Kolkata), so ask the formatter.
-function isIanaTimezone(timezone: string): boolean {
-  if (!/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)*$/.test(timezone)) {
-    return false;
-  }
-  try {
-    new Intl.DateTimeFormat('en', { timeZone: timezone });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**

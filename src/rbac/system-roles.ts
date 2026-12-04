@@ -21,10 +21,12 @@ export const SYSTEM_ROLES: readonly SystemRoleDefinition[] = [
   {
     key: 'HR_ADMIN',
     name: 'HR Admin',
-    description: 'People, attendance, leave, and reports.',
+    description: 'People, org structure, attendance, leave, and reports.',
     permissions: [
       'users:read',
       'users:write',
+      'org:read',
+      'org:write',
       'attendance:read',
       'attendance:write',
       'attendance:approve',
@@ -43,6 +45,7 @@ export const SYSTEM_ROLES: readonly SystemRoleDefinition[] = [
     permissions: [
       'users:read',
       'users:write',
+      'org:read',
       'attendance:read',
       'attendance:write',
       'attendance:approve',
@@ -59,6 +62,7 @@ export const SYSTEM_ROLES: readonly SystemRoleDefinition[] = [
     description: 'Attendance, leave, and tasks for the people in scope.',
     permissions: [
       'users:read',
+      'org:read',
       'attendance:read',
       'attendance:approve',
       'tasks:read',

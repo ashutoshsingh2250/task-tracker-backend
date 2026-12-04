@@ -7,6 +7,7 @@ import { AuthGuard } from './auth/auth.guard.js';
 import { AuthModule } from './auth/auth.module.js';
 import { OriginGuard } from './auth/origin.guard.js';
 import { loggerParams } from './common/logger.js';
+import { OrgModule } from './org/org.module.js';
 import { ConfigModule } from './config/config.module.js';
 import type { Env } from './config/env.js';
 import type { Secrets } from './config/secrets.js';
@@ -47,6 +48,7 @@ export class AppModule {
         PrismaModule.forRoot(env.DATABASE_URL),
         AuthModule,
         RbacModule,
+        OrgModule,
       ],
       // Global guards run in this order: the CSRF origin check, the rate limit, the session, then permissions.
       providers: [

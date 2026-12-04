@@ -21,6 +21,8 @@ export const PERMISSIONS = [
   'audit:read',
   'settings:write',
   'billing:manage',
+  'org:read',
+  'org:write',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
