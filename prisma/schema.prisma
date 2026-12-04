@@ -252,6 +252,7 @@ model Site {
   address            String?
   timezone           String // IANA; work dates are computed in this timezone
   outsideFencePolicy OutsideFencePolicy? // null: use the tenant default
+  attendancePolicy   Json? // the site's other attendance policy overrides; absent keys use the tenant's
   deletedAt          DateTime?           @db.Timestamptz
   createdAt          DateTime            @default(now()) @db.Timestamptz
   updatedAt          DateTime            @updatedAt @db.Timestamptz
@@ -546,13 +547,15 @@ model Shift {
   graceMinutes             Int       @default(0)
   overtimeThresholdMinutes Int       @default(0)
   weeklyOff                Weekday[]
+  deletedAt                DateTime? @db.Timestamptz
   createdAt                DateTime  @default(now()) @db.Timestamptz
   updatedAt                DateTime  @updatedAt @db.Timestamptz
 
   tenant      Tenant            @relation(fields: [tenantId], references: [id])
   assignments ShiftAssignment[]
 
-  @@unique([tenantId, name])
+  // Partial in the migration: unique among live shifts only.
+  @@unique([tenantId, name], map: "shifts_unique_name")
   @@map("shifts")
 }
 
@@ -571,6 +574,7 @@ model ShiftAssignment {
   shift  Shift  @relation(fields: [shiftId], references: [id])
 
   @@index([tenantId, userId, startDate])
+  @@index([tenantId, shiftId])
   @@map("shift_assignments")
 }
 
@@ -586,6 +590,8 @@ model Holiday {
   tenant Tenant @relation(fields: [tenantId], references: [id])
   site   Site?  @relation(fields: [siteId], references: [id])
 
+  // NULLS NOT DISTINCT in the migration, so a tenant-wide holiday is unique per date too.
+  @@unique([tenantId, siteId, date], map: "holidays_unique_scope_date")
   @@index([tenantId, date])
   @@map("holidays")
 }
