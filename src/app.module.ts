@@ -3,6 +3,7 @@ import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
+import { AttendanceModule } from './attendance/attendance.module.js';
 import { AuthGuard } from './auth/auth.guard.js';
 import { AuthModule } from './auth/auth.module.js';
 import { OriginGuard } from './auth/origin.guard.js';
@@ -51,6 +52,7 @@ export class AppModule {
         RbacModule,
         OrgModule,
         UsersModule,
+        AttendanceModule,
       ],
       // Global guards run in this order: the CSRF origin check, the rate limit, the session, then permissions.
       providers: [

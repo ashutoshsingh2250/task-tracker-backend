@@ -10,6 +10,7 @@ const SPEC_KEYS = [
   'attendance:write',
   'attendance:approve',
   'attendance:export',
+  'attendance:configure',
   'geofences:write',
   'tasks:read',
   'tasks:write',
@@ -68,5 +69,12 @@ describe('system roles', () => {
       SYSTEM_ROLES.filter((role) => role.permissions.includes(key)).map((role) => role.key);
     expect(holders('org:read')).toEqual(['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER']);
     expect(holders('org:write')).toEqual(['TENANT_ADMIN', 'HR_ADMIN']);
+  });
+
+  it('lets Tenant Admin and HR Admin configure attendance, and Tenant Admin and Site Admin write geofences', () => {
+    const holders = (key: 'attendance:configure' | 'geofences:write') =>
+      SYSTEM_ROLES.filter((role) => role.permissions.includes(key)).map((role) => role.key);
+    expect(holders('attendance:configure')).toEqual(['TENANT_ADMIN', 'HR_ADMIN']);
+    expect(holders('geofences:write')).toEqual(['TENANT_ADMIN', 'SITE_ADMIN']);
   });
 });

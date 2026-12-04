@@ -232,17 +232,27 @@ export class ScopeService {
 
   /** Checks that the actor can change this unit with org:write. SELF and REPORTS grants never can. */
   assertOrgWrite(access: Access, unit: OrgUnit): void {
-    const grants = this.requireGrants(access, 'org:write');
-    if (!grants.some((grant) => grantCoversUnit(grant, unit))) {
-      throw new OutOfScopeError('You can only change org structure in your scope.');
-    }
+    this.assertUnitWrite(access, 'org:write', unit, 'You can only change org structure in your scope.');
   }
 
   /** Creating, moving, and deactivating units changes the tree itself, so it needs org:write at tenant scope. */
   assertOrgWriteAtTenant(access: Access, action: string): void {
-    this.requireGrants(access, 'org:write');
-    if (!access.hasAtTenant('org:write')) {
-      throw new OutOfScopeError(`${action} needs org:write at tenant scope.`);
+    this.assertAtTenant(access, 'org:write', action);
+  }
+
+  /** Checks that a grant of this permission covers the unit. SELF and REPORTS grants never cover a unit. */
+  assertUnitWrite(access: Access, permission: Permission, unit: OrgUnit, message: string): void {
+    const grants = this.requireGrants(access, permission);
+    if (!grants.some((grant) => grantCoversUnit(grant, unit))) {
+      throw new OutOfScopeError(message);
+    }
+  }
+
+  /** For changes that apply to the whole tenant. */
+  assertAtTenant(access: Access, permission: Permission, action: string): void {
+    this.requireGrants(access, permission);
+    if (!access.hasAtTenant(permission)) {
+      throw new OutOfScopeError(`${action} needs ${permission} at tenant scope.`);
     }
   }
 

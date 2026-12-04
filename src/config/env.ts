@@ -1,10 +1,12 @@
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
+import { ACCURACY_THRESHOLD_LIMITS } from '../attendance/attendance-policy.js';
 
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
 /** Unset lines in .env arrive as empty strings. */
-const optionalPath = z.preprocess((value) => (value === '' ? undefined : value), z.string().min(1).optional());
+const emptyToUndefined = (value: unknown) => (value === '' ? undefined : value);
+const optionalPath = z.preprocess(emptyToUndefined, z.string().min(1).optional());
 
 export const envSchema = z
   .object({
@@ -21,6 +23,12 @@ export const envSchema = z
     SMTP_FROM: z.email(),
     SMTP_USER_FILE: optionalPath,
     SMTP_PASS_FILE: optionalPath,
+    // Deployment defaults for the attendance policy (Section 13.6); tenants and sites override them.
+    GEO_OUTSIDE_FENCE_DEFAULT: z.preprocess(emptyToUndefined, z.enum(['BLOCK', 'FLAG', 'ALLOW']).default('FLAG')),
+    GEO_ACCURACY_THRESHOLD_M: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(ACCURACY_THRESHOLD_LIMITS.min).max(ACCURACY_THRESHOLD_LIMITS.max).default(100),
+    ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && new URL(env.APP_BASE_URL).protocol !== 'https:') {

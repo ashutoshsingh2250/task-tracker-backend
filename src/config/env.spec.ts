@@ -17,7 +17,23 @@ const validEnv = {
 
 describe('parseEnv', () => {
   it('parses a valid environment and coerces the ports', () => {
-    expect(parseEnv(validEnv)).toEqual({ ...validEnv, PORT: 4000, SMTP_PORT: 1025 });
+    expect(parseEnv(validEnv)).toEqual({
+      ...validEnv,
+      PORT: 4000,
+      SMTP_PORT: 1025,
+      GEO_OUTSIDE_FENCE_DEFAULT: 'FLAG',
+      GEO_ACCURACY_THRESHOLD_M: 100,
+    });
+  });
+
+  it('reads the attendance defaults, treats empty as unset, and rejects unsafe values', () => {
+    const env = parseEnv({ ...validEnv, GEO_OUTSIDE_FENCE_DEFAULT: 'BLOCK', GEO_ACCURACY_THRESHOLD_M: '50' });
+    expect([env.GEO_OUTSIDE_FENCE_DEFAULT, env.GEO_ACCURACY_THRESHOLD_M]).toEqual(['BLOCK', 50]);
+    const empty = parseEnv({ ...validEnv, GEO_OUTSIDE_FENCE_DEFAULT: '', GEO_ACCURACY_THRESHOLD_M: '' });
+    expect([empty.GEO_OUTSIDE_FENCE_DEFAULT, empty.GEO_ACCURACY_THRESHOLD_M]).toEqual(['FLAG', 100]);
+    expect(() => parseEnv({ ...validEnv, GEO_OUTSIDE_FENCE_DEFAULT: 'flag', GEO_ACCURACY_THRESHOLD_M: '1001' })).toThrow(
+      new InvalidEnvError(['GEO_OUTSIDE_FENCE_DEFAULT', 'GEO_ACCURACY_THRESHOLD_M']),
+    );
   });
 
   it('names every invalid variable', () => {

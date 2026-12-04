@@ -31,6 +31,7 @@ export const SYSTEM_ROLES: readonly SystemRoleDefinition[] = [
       'attendance:write',
       'attendance:approve',
       'attendance:export',
+      'attendance:configure',
       'tasks:read',
       'leave:read',
       'leave:approve',

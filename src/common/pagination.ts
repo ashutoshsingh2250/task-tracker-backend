@@ -72,8 +72,13 @@ export const NAME_ORDER = [{ name: 'asc' as const }, { id: 'asc' as const }];
 
 /** Turns limit + 1 fetched rows into a page. */
 export function toPage<R extends NameCursor, T>(rows: R[], limit: number, view: (row: R) => T): Page<T> {
+  return toKeyedPage(rows, limit, (row) => row.name, view);
+}
+
+/** Like toPage, for lists ordered by another string key (an ISO date, for example), then id. */
+export function toKeyedPage<R extends { id: string }, T>(rows: R[], limit: number, key: (row: R) => string, view: (row: R) => T): Page<T> {
   const more = rows.length > limit;
   const items = more ? rows.slice(0, limit) : rows;
   const last = items.at(-1);
-  return { items: items.map(view), nextCursor: more && last ? encodeCursor(last) : null };
+  return { items: items.map(view), nextCursor: more && last ? encodeCursor({ name: key(last), id: last.id }) : null };
 }

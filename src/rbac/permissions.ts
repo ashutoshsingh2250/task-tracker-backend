@@ -9,6 +9,7 @@ export const PERMISSIONS = [
   'attendance:write',
   'attendance:approve',
   'attendance:export',
+  'attendance:configure',
   'geofences:write',
   'tasks:read',
   'tasks:write',
