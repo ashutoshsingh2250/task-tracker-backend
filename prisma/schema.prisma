@@ -220,17 +220,21 @@ model Tenant {
   @@map("tenants")
 }
 
+// Org units (legal entities, sites, departments, teams) are deactivated with deletedAt, never deleted.
+// Names are unique among the live units with the same parent: the unique indexes below are partial
+// (WHERE "deletedAt" IS NULL) and NULLS NOT DISTINCT in migration org_structure.
 model LegalEntity {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @db.Uuid
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
   name      String
-  createdAt DateTime @default(now()) @db.Timestamptz
-  updatedAt DateTime @updatedAt @db.Timestamptz
+  deletedAt DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  updatedAt DateTime  @updatedAt @db.Timestamptz
 
   tenant Tenant @relation(fields: [tenantId], references: [id])
   sites  Site[]
 
-  @@unique([tenantId, name])
+  @@unique([tenantId, name], map: "legal_entities_unique_name")
   @@map("legal_entities")
 }
 
@@ -242,6 +246,7 @@ model Site {
   address            String?
   timezone           String // IANA; work dates are computed in this timezone
   outsideFencePolicy OutsideFencePolicy? // null: use the tenant default
+  deletedAt          DateTime?           @db.Timestamptz
   createdAt          DateTime            @default(now()) @db.Timestamptz
   updatedAt          DateTime            @updatedAt @db.Timestamptz
 
@@ -251,6 +256,7 @@ model Site {
   users       User[]
   holidays    Holiday[]
 
+  @@unique([tenantId, legalEntityId, name], map: "sites_unique_name")
   @@index([tenantId])
   @@index([tenantId, legalEntityId])
   @@map("sites")
@@ -277,34 +283,43 @@ model Geofence {
 }
 
 model Department {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @db.Uuid
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  parentId  String?   @db.Uuid // null: a top-level department; nesting depth is limited in code
   name      String
-  createdAt DateTime @default(now()) @db.Timestamptz
-  updatedAt DateTime @updatedAt @db.Timestamptz
+  deletedAt DateTime? @db.Timestamptz
+  createdAt DateTime  @default(now()) @db.Timestamptz
+  updatedAt DateTime  @updatedAt @db.Timestamptz
 
-  tenant Tenant @relation(fields: [tenantId], references: [id])
-  teams  Team[]
-  users  User[]
+  tenant   Tenant       @relation(fields: [tenantId], references: [id])
+  parent   Department?  @relation("departmentTree", fields: [parentId], references: [id])
+  children Department[] @relation("departmentTree")
+  teams    Team[]
+  users    User[]
 
-  @@unique([tenantId, name])
+  @@unique([tenantId, parentId, name], map: "departments_unique_name")
+  @@index([tenantId, parentId])
   @@map("departments")
 }
 
 model Team {
-  id           String   @id @default(uuid()) @db.Uuid
-  tenantId     String   @db.Uuid
-  departmentId String?  @db.Uuid
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @db.Uuid
+  departmentId String?   @db.Uuid
+  managerId    String?   @db.Uuid
   name         String
-  createdAt    DateTime @default(now()) @db.Timestamptz
-  updatedAt    DateTime @updatedAt @db.Timestamptz
+  deletedAt    DateTime? @db.Timestamptz
+  createdAt    DateTime  @default(now()) @db.Timestamptz
+  updatedAt    DateTime  @updatedAt @db.Timestamptz
 
   tenant     Tenant      @relation(fields: [tenantId], references: [id])
   department Department? @relation(fields: [departmentId], references: [id])
+  manager    User?       @relation("teamManager", fields: [managerId], references: [id])
   users      User[]
 
-  @@unique([tenantId, name])
+  @@unique([tenantId, departmentId, name], map: "teams_unique_name")
   @@index([tenantId, departmentId])
+  @@index([tenantId, managerId])
   @@map("teams")
 }
 
@@ -336,12 +351,13 @@ model User {
   createdAt         DateTime   @default(now()) @db.Timestamptz
   updatedAt         DateTime   @updatedAt @db.Timestamptz
 
-  tenant     Tenant      @relation(fields: [tenantId], references: [id])
-  site       Site?       @relation(fields: [siteId], references: [id])
-  department Department? @relation(fields: [departmentId], references: [id])
-  team       Team?       @relation(fields: [teamId], references: [id])
-  manager    User?       @relation("reporting", fields: [managerId], references: [id])
-  reports    User[]      @relation("reporting")
+  tenant       Tenant      @relation(fields: [tenantId], references: [id])
+  site         Site?       @relation(fields: [siteId], references: [id])
+  department   Department? @relation(fields: [departmentId], references: [id])
+  team         Team?       @relation(fields: [teamId], references: [id])
+  manager      User?       @relation("reporting", fields: [managerId], references: [id])
+  reports      User[]      @relation("reporting")
+  managedTeams Team[]      @relation("teamManager")
 
   roleAssignments        RoleAssignment[]
   shiftAssignments       ShiftAssignment[]
