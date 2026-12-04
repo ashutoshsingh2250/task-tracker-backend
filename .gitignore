@@ -21,9 +21,6 @@
 # local secret files named by *_FILE variables
 /.secrets/
 
-# local lefthook overrides
-lefthook-local.yml
-
 # logs
 npm-debug.log*
 

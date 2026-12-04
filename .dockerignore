@@ -11,4 +11,4 @@ openapi.json
 .secrets
 Dockerfile
 .dockerignore
-lefthook.yml
+.githooks

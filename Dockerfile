@@ -2,8 +2,7 @@
 FROM node:22.23.5-alpine3.24 AS build
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
-# CI=true stops lefthook's postinstall from trying to install git hooks.
-RUN CI=true npm ci
+RUN npm ci
 COPY . .
 RUN npx prisma generate \
   && npm run build \

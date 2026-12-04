@@ -1,0 +1,33 @@
+#!/bin/sh
+# Scans the staged changes for secrets with the same pinned gitleaks image as CI.
+# Enable once per clone: git config core.hooksPath .githooks (npm run hooks:install in the app repositories).
+set -u
+
+IMAGE=ghcr.io/gitleaks/gitleaks:v8.30.1
+
+fail() {
+  printf 'pre-commit: %s\n' "$1" >&2
+  exit 1
+}
+
+command -v docker >/dev/null 2>&1 ||
+  fail 'Docker is not installed or not on PATH. The gitleaks secret scan runs in Docker. Install Docker, then commit again.'
+docker info >/dev/null 2>&1 ||
+  fail 'Docker is not running. Start Docker Desktop (or the Docker daemon), then commit again.'
+
+repo=$(git rev-parse --show-toplevel) || fail 'Could not find the repository root.'
+# Git for Windows: give Docker a Windows path, and stop MSYS from rewriting /repo.
+if command -v cygpath >/dev/null 2>&1; then
+  repo=$(cygpath -m "$repo")
+fi
+
+status=0
+MSYS_NO_PATHCONV=1 docker run --rm -v "$repo:/repo" --entrypoint sh "$IMAGE" \
+  -c 'git config --global --add safe.directory /repo && gitleaks git /repo --pre-commit --staged --redact --verbose' ||
+  status=$?
+
+case $status in
+  0) exit 0 ;;
+  1) fail 'gitleaks found a possible secret in the staged changes (listed above, redacted). Remove it and unstage it, then commit again. If it is a real secret, rotate it.' ;;
+  *) fail "The gitleaks scan could not run (exit code $status). Check the Docker output above." ;;
+esac
