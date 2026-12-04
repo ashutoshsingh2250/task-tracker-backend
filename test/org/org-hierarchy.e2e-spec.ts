@@ -154,7 +154,7 @@ describe('Department hierarchy: cycles and depth', () => {
     const shape = await treeShape();
     expect(shape.cyclic).toBe(0);
     expect(shape.depth).toBeLessThanOrEqual(MAX_DEPARTMENT_DEPTH);
-  });
+  }, 15_000); // five rounds of six creates and two serialized moves
 
   it('refuses a direct self-parent in the database as well', async () => {
     const [id] = await chain(1);

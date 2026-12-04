@@ -37,7 +37,7 @@ describe('createTenant (owner role)', () => {
     }
   });
 
-  it('makes the first user an INVITED Tenant Admin at tenant scope', async () => {
+  it('makes the first user an INVITED Tenant Admin at tenant scope, with the default Employee role', async () => {
     const slug = `admin-${randomUUID().slice(0, 8)}`;
     const tenant = await createTenant(owner, {
       name: 'Fictional Admins',
@@ -49,13 +49,20 @@ describe('createTenant (owner role)', () => {
     const user = await runInTenant(owner, tenant.id, (tx) =>
       tx.user.findUniqueOrThrow({
         where: { id: tenant.adminUserId! },
-        select: { email: true, status: true, roleAssignments: { select: { scope: true, scopeId: true, role: { select: { systemKey: true } } } } },
+        select: {
+          email: true,
+          status: true,
+          roleAssignments: { select: { scope: true, scopeId: true, role: { select: { systemKey: true } } }, orderBy: { scope: 'asc' } },
+        },
       }),
     );
     expect(user).toEqual({
       email: 'first.admin@example.test',
       status: 'INVITED',
-      roleAssignments: [{ scope: 'TENANT', scopeId: null, role: { systemKey: 'TENANT_ADMIN' } }],
+      roleAssignments: [
+        { scope: 'TENANT', scopeId: null, role: { systemKey: 'TENANT_ADMIN' } },
+        { scope: 'SELF', scopeId: null, role: { systemKey: 'EMPLOYEE' } },
+      ],
     });
     const actions = await runInTenant(owner, tenant.id, (tx) => tx.auditLog.findMany({ select: { action: true } }));
     expect(actions.map((a) => a.action)).toEqual(expect.arrayContaining(['user.created', 'role_assignment.created']));

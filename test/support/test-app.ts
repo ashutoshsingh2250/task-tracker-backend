@@ -15,8 +15,18 @@ import {
   type SecurityNoticeSender,
   SecurityNoticeService,
 } from '../../src/auth/notice/security-notice.js';
+import { createSmtpTransport, EmailOtpSender } from '../../src/auth/otp/email-otp-sender.js';
 import { OtpDeliveryService, OtpDispatcher, type OtpDeliveryJob } from '../../src/auth/otp/otp-delivery.js';
 import type { OtpMessage, OtpSender } from '../../src/auth/otp/otp-sender.js';
+import type { InvitationMessage } from '../../src/users/invitation/invitation-messages.js';
+import {
+  EmailInvitationSender,
+  InvitationDispatcher,
+  type InvitationJob,
+  type InvitationSender,
+  InvitationService,
+} from '../../src/users/invitation/invitation.js';
+import { UsersRepository } from '../../src/users/users.repository.js';
 import { DEV_SESSION_COOKIE, SESSION_COOKIE } from '../../src/auth/session-cookie.js';
 import { API_PREFIX, configureApp } from '../../src/bootstrap.js';
 import { Clock } from '../../src/common/clock.js';
@@ -96,6 +106,34 @@ class InlineSecurityNoticeDispatcher extends SecurityNoticeDispatcher {
   }
 }
 
+/** Captures invitation emails as the email sender would see them. */
+export class InvitationInbox implements InvitationSender {
+  readonly sent: { recipient: string; message: InvitationMessage }[] = [];
+
+  send(recipient: string, message: InvitationMessage): Promise<void> {
+    this.sent.push({ recipient, message });
+    return Promise.resolve();
+  }
+
+  to(recipient: string) {
+    return this.sent.filter((s) => s.recipient === recipient);
+  }
+}
+
+class InlineInvitationDispatcher extends InvitationDispatcher {
+  constructor(
+    private readonly invitations: InvitationService,
+    private readonly jobs: InvitationJob[],
+  ) {
+    super();
+  }
+
+  dispatch(job: InvitationJob): Promise<void> {
+    this.jobs.push(structuredClone(job));
+    return this.invitations.deliver(job);
+  }
+}
+
 /** Runs the worker's delivery step inline, instead of through BullMQ. */
 class InlineOtpDispatcher extends OtpDispatcher {
   constructor(private readonly delivery: OtpDeliveryService) {
@@ -116,6 +154,8 @@ export interface TestAppOptions {
   env?: Record<string, string>;
   /** Share secrets between apps, so a session one app created is valid in the other. */
   secrets?: Secrets;
+  /** Send OTP and invitation emails over SMTP to the local Mailpit, as the worker does, instead of the inboxes. */
+  smtp?: boolean;
 }
 
 export interface TestApp {
@@ -124,6 +164,9 @@ export interface TestApp {
   clock: FakeClock;
   inbox: OtpInbox;
   notices: NoticeInbox;
+  invitations: InvitationInbox;
+  /** Every invitation job as it would be queued, to check that payloads carry ids only. */
+  invitationJobs: InvitationJob[];
   secrets: Secrets;
   close(): Promise<void>;
 }
@@ -132,10 +175,20 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
   const clock = new FakeClock();
   const inbox = new OtpInbox();
   const notices = new NoticeInbox();
+  const invitations = new InvitationInbox();
+  const invitationJobs: InvitationJob[] = [];
   const secrets = options.secrets ?? testSecrets();
+  const mailpit = inject('mailpit');
+  const env = testEnv({
+    ...(options.smtp ? { SMTP_HOST: mailpit.smtpHost, SMTP_PORT: String(mailpit.smtpPort) } : {}),
+    ...options.env,
+  });
+  const transport = options.smtp ? createSmtpTransport(env, secrets) : null;
+  const otpSender: OtpSender = transport ? new EmailOtpSender(transport, env.SMTP_FROM) : inbox;
+  const invitationSender: InvitationSender = transport ? new EmailInvitationSender(transport, env.SMTP_FROM) : invitations;
   const builder = Test.createTestingModule({
     imports: [
-      AppModule.forRoot(testEnv(options.env), secrets, { rateLimitKeyPrefix: `tt-test:${randomUUID()}:` }),
+      AppModule.forRoot(env, secrets, { rateLimitKeyPrefix: `tt-test:${randomUUID()}:` }),
       ...(options.imports ?? []),
     ],
     controllers: options.controllers ?? [],
@@ -147,13 +200,19 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     .useFactory({
       inject: [PrismaService, AuthRepository, KeyedHasher],
       factory: (prisma: PrismaService, repo: AuthRepository, hasher: KeyedHasher) =>
-        new InlineOtpDispatcher(new OtpDeliveryService(prisma, repo, hasher, clock, [inbox])),
+        new InlineOtpDispatcher(new OtpDeliveryService(prisma, repo, hasher, clock, [otpSender])),
     })
     .overrideProvider(SecurityNoticeDispatcher)
     .useFactory({
       inject: [PrismaService, AuthRepository],
       factory: (prisma: PrismaService, repo: AuthRepository) =>
         new InlineSecurityNoticeDispatcher(new SecurityNoticeService(prisma, repo, notices)),
+    })
+    .overrideProvider(InvitationDispatcher)
+    .useFactory({
+      inject: [PrismaService, UsersRepository],
+      factory: (prisma: PrismaService, repo: UsersRepository) =>
+        new InlineInvitationDispatcher(new InvitationService(prisma, repo, clock, env, invitationSender), invitationJobs),
     });
   if (options.attemptLimits === false) {
     builder.overrideProvider(AttemptLimiter).useValue({ consume: () => Promise.resolve(), refund: () => Promise.resolve() });
@@ -162,7 +221,20 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
   const app = moduleRef.createNestApplication<NestExpressApplication>({ bufferLogs: true });
   configureApp(app);
   await app.init();
-  return { app, server: app.getHttpServer() as App, clock, inbox, notices, secrets, close: () => app.close() };
+  return {
+    app,
+    server: app.getHttpServer() as App,
+    clock,
+    inbox,
+    notices,
+    invitations,
+    invitationJobs,
+    secrets,
+    close: async () => {
+      await app.close();
+      transport?.close();
+    },
+  };
 }
 
 /**

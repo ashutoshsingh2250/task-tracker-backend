@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { runInTenant } from '../../src/prisma/prisma.service.js';
-import { ownerClient, seedTenantWithPunch } from './helpers.js';
+import { appClient, ownerClient, seedTenantWithPunch } from './helpers.js';
 
 const TENANT_SETTING = "NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid";
 
@@ -49,7 +49,7 @@ describe('Migrations on a fresh database', () => {
       LEFT JOIN pg_policy p ON p.polrelid = s.oid AND p.polname = 'tenant_isolation' AND p.polcmd = '*'
       ORDER BY s.relname`;
 
-    expect(tables.map((t) => t.table)).toEqual(expect.arrayContaining(['audit_logs', 'punches', 'tenants', 'users']));
+    expect(tables.map((t) => t.table)).toEqual(expect.arrayContaining(['audit_logs', 'punches', 'tenants', 'users', 'user_imports']));
     const unprotected = tables
       .filter((t) => {
         const expected = `(${t.key} = (${TENANT_SETTING})`;
@@ -98,9 +98,11 @@ describe('Migrations on a fresh database', () => {
     expect(byTable.otp_codes).toEqual(['INSERT', 'SELECT', 'UPDATE']);
     expect(byTable.mfa_recovery_codes).toEqual(['DELETE', 'INSERT', 'SELECT', 'UPDATE']);
     expect(byTable._prisma_migrations).toEqual([]);
+    // Import plans are marked applied, never deleted.
+    expect(byTable.user_imports).toEqual(['INSERT', 'SELECT', 'UPDATE']);
 
     const fullAccess = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
-    const restricted = new Set(['audit_logs', 'punches', 'tenants', 'otp_codes', '_prisma_migrations']);
+    const restricted = new Set(['audit_logs', 'punches', 'tenants', 'otp_codes', 'user_imports', '_prisma_migrations']);
     const wrong = grants
       .filter((g) => !restricted.has(g.table) && JSON.stringify(g.privileges) !== JSON.stringify(fullAccess))
       .map((g) => `${g.table}: ${g.privileges.join(', ') || 'none'}`);
@@ -211,6 +213,54 @@ describe('Migrations on a fresh database', () => {
     await expect(
       runInTenant(owner, tenant.id, (tx) => tx.department.update({ where: { id: first.id }, data: { parentId: first.id } })),
     ).rejects.toThrow(/departments_parent_not_self_check/);
+  });
+
+  it('keeps import plans per tenant, applied plans without a file hash, and app_user cannot delete them (migrations user_admin and user_import_hash_retention)', async () => {
+    const first = await seedTenantWithPunch(owner);
+    const second = await seedTenantWithPunch(owner);
+    const app = appClient({ poolSize: 1 });
+    try {
+      const plan = await runInTenant(app, first.tenant.id, (tx) =>
+        tx.userImport.create({
+          data: {
+            tenantId: first.tenant.id,
+            createdById: first.user.id,
+            fileSha256: 'a'.repeat(64),
+            rowCount: 1,
+            errorCount: 0,
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        }),
+      );
+      await expect(runInTenant(app, second.tenant.id, (tx) => tx.userImport.findMany())).resolves.toEqual([]);
+      await expect(
+        runInTenant(app, second.tenant.id, (tx) =>
+          tx.userImport.create({
+            data: {
+              tenantId: first.tenant.id,
+              createdById: first.user.id,
+              fileSha256: 'b'.repeat(64),
+              rowCount: 1,
+              errorCount: 0,
+              expiresAt: new Date(),
+            },
+          }),
+        ),
+      ).rejects.toThrow(/row-level security/);
+      await expect(
+        runInTenant(app, first.tenant.id, (tx) => tx.userImport.update({ where: { id: plan.id }, data: { status: 'APPLIED' } })),
+      ).rejects.toThrow(/user_imports_applied_without_hash/);
+      await expect(
+        runInTenant(app, first.tenant.id, (tx) =>
+          tx.userImport.update({ where: { id: plan.id }, data: { status: 'APPLIED', fileSha256: null } }),
+        ),
+      ).resolves.toMatchObject({ status: 'APPLIED', fileSha256: null });
+      await expect(
+        runInTenant(app, first.tenant.id, (tx) => tx.userImport.delete({ where: { id: plan.id } })),
+      ).rejects.toThrow(/permission denied/);
+    } finally {
+      await app.$disconnect();
+    }
   });
 
   it('defines tenant_id_for_slug as a narrow SECURITY DEFINER function that only app_user can run', async () => {

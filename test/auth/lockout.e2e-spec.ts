@@ -134,7 +134,7 @@ describe('Account lockout', () => {
       t.clock.advance(minutes * 60_000);
       await attempt(TEST_PASSWORD).expect(status);
     }
-  });
+  }, 15_000); // 22 sequential logins, each one Argon2id verification
 
   it('does not unlock a user of another tenant', async () => {
     const other = await seedTenant(owner);

@@ -9,7 +9,7 @@ import { ownerClient } from '../database/helpers.js';
 import { seedTenant } from '../support/auth-fixtures.js';
 import { seedSignedInUser } from '../support/rbac-fixtures.js';
 import { type RegisteredRoute, registeredRoutes } from '../support/routes.js';
-import { apiGet, apiRequest, bodyOf, createTestApp, type TestApp } from '../support/test-app.js';
+import { apiGet, apiPatch, apiRequest, bodyOf, createTestApp, type TestApp } from '../support/test-app.js';
 
 type Subject = SystemRoleKey | 'NO_ROLE';
 const SUBJECTS: Subject[] = [...SYSTEM_ROLE_KEYS, 'NO_ROLE'];
@@ -20,6 +20,7 @@ const SUBJECTS: Subject[] = [...SYSTEM_ROLE_KEYS, 'NO_ROLE'];
  */
 const EXPECTED_HOLDERS: Record<string, Subject[]> = {
   'roles:manage': ['TENANT_ADMIN'],
+  'users:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER'],
   'users:write': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN'],
   'tasks:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER', 'EMPLOYEE'],
   'tasks:write': ['TENANT_ADMIN', 'SITE_ADMIN', 'MANAGER', 'EMPLOYEE'],
@@ -67,7 +68,32 @@ describe('Permission matrix: every system role against every route', () => {
     expect(orgRoutes).toHaveLength(21);
   });
 
-  it.each(SUBJECTS)('%s reaches exactly the permission routes its role allows', async (subject) => {
+  it('guards the user admin routes with users:read and users:write, and leaves the self-service ones to any signed-in user', () => {
+    const userRoutes = routes
+      .filter((route) => route.path === '/users' || route.path.startsWith('/users/'))
+      .map((route) => `${route.method.toUpperCase()} ${route.path} ${route.access.kind === 'permission' ? route.access.permissions.join('+') : route.access.kind}`)
+      .sort();
+    expect(userRoutes).toEqual(
+      [
+        'GET /users users:read',
+        'POST /users users:write',
+        'GET /users/:userId users:read',
+        'PATCH /users/:userId users:write',
+        'POST /users/:userId/deactivate users:write',
+        'POST /users/:userId/reactivate users:write',
+        'POST /users/:userId/invitation users:write',
+        'GET /users/import/template users:write',
+        'POST /users/import/dry-run users:write',
+        'POST /users/import/apply users:write',
+        'POST /users/import/error-report users:write',
+        'GET /users/directory any-authenticated',
+        'GET /users/me/context any-authenticated',
+        'PATCH /users/me any-authenticated',
+      ].sort(),
+    );
+  });
+
+  const reachesExactlyItsRoutes = async (subject: Subject) => {
     const outcomes: string[] = [];
     const mismatches: string[] = [];
     for (const route of routes) {
@@ -78,13 +104,21 @@ describe('Permission matrix: every system role against every route', () => {
       const response = await apiRequest(t.server, route.method, concretePath(route)).set('Cookie', cookies[subject]).send({});
       const denied = response.status === 403 && bodyOf<{ type: string }>(response).type.endsWith(':permission-denied');
       outcomes.push(`${route.method.toUpperCase()} ${route.path} -> ${response.status}`);
-      if (allowed === denied) {
+      if (allowed === denied || response.status >= 500) {
         mismatches.push(`${route.method.toUpperCase()} ${route.path}: expected ${allowed ? 'allowed' : 'denied'}, got ${response.status}`);
       }
     }
     expect(mismatches).toEqual([]);
     expect(outcomes.length).toBeGreaterThan(0);
-  });
+  };
+
+  it.each(SUBJECTS.filter((subject) => subject !== 'SITE_ADMIN'))(
+    '%s reaches exactly the permission routes its role allows',
+    reachesExactlyItsRoutes,
+  );
+
+  // Site Admin passes the permission check on most routes, so each request reaches the scope checks and the database.
+  it('SITE_ADMIN reaches exactly the permission routes its role allows', () => reachesExactlyItsRoutes('SITE_ADMIN'), 15_000);
 
   it.each(Object.entries(EXPECTED_HOLDERS))('only the expected roles hold %s', async (permission, subjects) => {
     expect(SUBJECTS.filter((subject) => heldBy(subject).includes(permission as Permission))).toEqual(subjects);
@@ -97,5 +131,8 @@ describe('Permission matrix: every system role against every route', () => {
   it.each(SUBJECTS)('%s can use the self-service routes', async (subject) => {
     await apiGet(t.server, '/auth/session').set('Cookie', cookies[subject]).expect(200);
     await apiGet(t.server, '/auth/me').set('Cookie', cookies[subject]).expect(200);
+    await apiGet(t.server, '/users/directory').set('Cookie', cookies[subject]).expect(200);
+    await apiGet(t.server, '/users/me/context').set('Cookie', cookies[subject]).expect(200);
+    await apiPatch(t.server, '/users/me').set('Cookie', cookies[subject]).send({ locale: 'en' }).expect(200);
   });
 });

@@ -10,6 +10,22 @@ declare module 'vitest' {
   export interface ProvidedContext {
     databaseUrls: { owner: string; app: string };
     redisUrl: string;
+    /** The local Mailpit: its HTTP API and its SMTP listener, for tests that send real email. */
+    mailpit: { apiUrl: string; smtpHost: string; smtpPort: number };
+  }
+}
+
+/** The invitation flow test sends email over SMTP and reads it back from Mailpit's API. */
+async function checkMailpit(apiUrl: string): Promise<void> {
+  try {
+    const response = await fetch(new URL('/api/v1/info', apiUrl), { signal: AbortSignal.timeout(3_000) });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+  } catch (error) {
+    throw new Error(`Integration tests need Mailpit at ${apiUrl}. Start the mailpit service in infra/docker-compose.yml.`, {
+      cause: error,
+    });
   }
 }
 
@@ -51,6 +67,12 @@ export default async function setup(project: TestProject): Promise<() => Promise
     );
   }
   await checkRedis(redisUrl);
+  const mailpit = {
+    apiUrl: process.env.MAILPIT_URL ?? 'http://127.0.0.1:8025',
+    smtpHost: process.env.MAILPIT_SMTP_HOST ?? '127.0.0.1',
+    smtpPort: Number(process.env.MAILPIT_SMTP_PORT ?? 1025),
+  };
+  await checkMailpit(mailpit.apiUrl);
 
   const database = `tasktracker_test_${randomBytes(6).toString('hex')}`;
   const urls = { owner: withDatabase(ownerUrl, database), app: withDatabase(appUrl, database) };
@@ -75,5 +97,6 @@ export default async function setup(project: TestProject): Promise<() => Promise
 
   project.provide('databaseUrls', urls);
   project.provide('redisUrl', redisUrl);
+  project.provide('mailpit', mailpit);
   return teardown;
 }
