@@ -7,11 +7,22 @@ import { RedisThrottlerStorage } from './redis-throttler-storage.js';
 export const AUTH_ATTEMPT_WINDOW_MS = 15 * 60_000;
 export const AUTH_ATTEMPT_LIMIT = 5;
 
+/** Invitation emails per invited user (docs/DECISIONS.md, deliverable 7). */
+export const INVITATION_WINDOW_MS = 60 * 60_000;
+export const INVITATION_LIMIT = 3;
+
 /**
  * auth: password, OTP, and TOTP checks. A successful check is refunded, so only failures count.
  * otp-send: requests that send a code. Every request counts.
+ * invitation: invitation emails an administrator sends to one user. Every request counts.
  */
-export type AttemptBucket = 'auth' | 'otp-send';
+export type AttemptBucket = 'auth' | 'otp-send' | 'invitation';
+
+const BUCKET_LIMITS: Record<AttemptBucket, { windowMs: number; limit: number }> = {
+  auth: { windowMs: AUTH_ATTEMPT_WINDOW_MS, limit: AUTH_ATTEMPT_LIMIT },
+  'otp-send': { windowMs: AUTH_ATTEMPT_WINDOW_MS, limit: AUTH_ATTEMPT_LIMIT },
+  invitation: { windowMs: INVITATION_WINDOW_MS, limit: INVITATION_LIMIT },
+};
 
 export class TooManyAttemptsError extends DomainError {
   constructor(retryAfterSeconds: number) {
@@ -37,14 +48,9 @@ export class AttemptLimiter {
 
   /** Counts one attempt against every key, and throws once any key is over the limit. */
   async consume(bucket: AttemptBucket, keys: string[]): Promise<void> {
+    const { windowMs, limit } = BUCKET_LIMITS[bucket];
     for (const key of keys) {
-      const record = await this.storage.increment(
-        this.hasher.hash('rate-limit', key),
-        AUTH_ATTEMPT_WINDOW_MS,
-        AUTH_ATTEMPT_LIMIT,
-        AUTH_ATTEMPT_WINDOW_MS,
-        bucket,
-      );
+      const record = await this.storage.increment(this.hasher.hash('rate-limit', key), windowMs, limit, windowMs, bucket);
       if (record.isBlocked) {
         throw new TooManyAttemptsError(record.timeToBlockExpire);
       }

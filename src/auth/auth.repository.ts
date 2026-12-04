@@ -18,6 +18,7 @@ const AUTH_USER_SELECT = {
   mfaLastUsedStep: true,
   consentVersion: true,
   consentAt: true,
+  invitationExpiresAt: true,
 } satisfies Prisma.UserSelect;
 
 export type AuthUser = Prisma.UserGetPayload<{ select: typeof AUTH_USER_SELECT }>;

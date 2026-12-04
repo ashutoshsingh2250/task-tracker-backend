@@ -12,6 +12,6 @@ import { UserAdminService } from './user-admin.service.js';
   imports: [AuthModule],
   controllers: [AdminController, MeController],
   providers: [RbacRepository, AccessService, ScopeService, RolesService, UserAdminService],
-  exports: [AccessService, ScopeService],
+  exports: [AccessService, ScopeService, RolesService, UserAdminService],
 })
 export class RbacModule {}

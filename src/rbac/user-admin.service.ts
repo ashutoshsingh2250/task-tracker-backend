@@ -5,7 +5,7 @@ import { AuthRepository } from '../auth/auth.repository.js';
 import { SecurityNoticeDispatcher } from '../auth/notice/security-notice.js';
 import { writeAudit } from '../audit/audit.repository.js';
 import { Clock } from '../common/clock.js';
-import { PrismaService } from '../prisma/prisma.service.js';
+import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
 import type { Access } from './access.js';
 import { AccessService } from './access.service.js';
 import { NotFoundError, PermissionDeniedError } from './rbac.errors.js';
@@ -70,16 +70,30 @@ export class UserAdminService {
     return outcome.result;
   }
 
+  /**
+   * For actions that weaken or take over an account (MFA reset, a new sign-in email or phone, deactivation,
+   * reactivation): the target must not hold an account-administration permission the actor lacks.
+   */
+  async assertNoAdminPermissionsBeyond(
+    tx: TenantTransaction,
+    ctx: AuthContext,
+    access: Access,
+    userId: string,
+    action: string,
+  ): Promise<void> {
+    const target = await this.access.loadIn(tx, { userId, tenantId: ctx.tenantId });
+    const beyondActor = target
+      .permissions()
+      .filter((permission) => ACCOUNT_ADMIN_PERMISSIONS.has(permission) && !access.has(permission));
+    if (beyondActor.length > 0) {
+      throw new PermissionDeniedError(`You cannot ${action} someone with permissions you do not hold.`);
+    }
+  }
+
   private resetMfaIn(ctx: AuthContext, access: Access, userId: string, meta: RequestMeta) {
     return this.prisma.withTenant(ctx.tenantId, async (tx): Promise<{ result: 'reset' | 'not-enrolled'; at: Date }> => {
       await this.scope.assertUser(tx, access, 'users:write', userId);
-      const target = await this.access.loadIn(tx, { userId, tenantId: ctx.tenantId });
-      const beyondActor = target
-        .permissions()
-        .filter((permission) => ACCOUNT_ADMIN_PERMISSIONS.has(permission) && !access.has(permission));
-      if (beyondActor.length > 0) {
-        throw new PermissionDeniedError('You cannot reset MFA for someone with permissions you do not hold.');
-      }
+      await this.assertNoAdminPermissionsBeyond(tx, ctx, access, userId, 'reset MFA for');
       const user = await this.authRepo.findUserById(tx, userId);
       if (!user) {
         throw new NotFoundError('User');

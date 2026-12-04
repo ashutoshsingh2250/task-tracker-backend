@@ -39,8 +39,16 @@ export interface PasswordResetConfirmInput {
 
 type LoginFailure = 'unknown_account' | 'no_password' | 'wrong_password' | 'locked' | 'inactive';
 
-/** Users who can reset a password. A reset also activates an invited user (first login). */
-const RESETTABLE_STATUSES = new Set(['ACTIVE', 'INVITED']);
+/**
+ * Users who can reset a password. A reset also activates an invited user (first login), until the invitation
+ * expires. An administrator then resends it.
+ */
+function canResetPassword(user: AuthUser, now: Date): boolean {
+  if (user.status === 'ACTIVE') {
+    return true;
+  }
+  return user.status === 'INVITED' && (user.invitationExpiresAt === null || user.invitationExpiresAt > now);
+}
 
 interface ResolvedAccount {
   slug: string | null;
@@ -154,10 +162,10 @@ export class AuthService {
     await this.limiter.consume('otp-send', account.attemptKeys);
 
     const { tenantId, user } = account;
-    if (!tenantId || !user || !RESETTABLE_STATUSES.has(user.status)) {
+    const now = this.clock.now();
+    if (!tenantId || !user || !canResetPassword(user, now)) {
       return;
     }
-    const now = this.clock.now();
     const otp = await this.prisma.withTenant(tenantId, async (tx) => {
       await this.repo.supersedeOtps(tx, user.id, 'PASSWORD_RESET', now);
       const created = await this.repo.createOtp(tx, {
@@ -199,11 +207,11 @@ export class AuthService {
     const account = await this.resolveAccount(input.tenantSlug, input.identifier, meta);
     await this.limiter.consume('auth', account.attemptKeys);
     const { tenantId, user } = account;
-    if (!tenantId || !user || !RESETTABLE_STATUSES.has(user.status) || !isOtpCode(input.code)) {
+    const now = this.clock.now();
+    if (!tenantId || !user || !canResetPassword(user, now) || !isOtpCode(input.code)) {
       throw new InvalidOtpError();
     }
 
-    const now = this.clock.now();
     const outcome = await this.prisma.withTenant(tenantId, async (tx): Promise<'ok' | 'invalid' | RequestValidationError> => {
       const otp = await this.repo.findActiveOtp(tx, user.id, 'PASSWORD_RESET', now);
       if (!otp?.codeHash) {
@@ -237,7 +245,7 @@ export class AuthService {
       await this.repo.updateUser(tx, user.id, {
         passwordHash: await this.passwords.hash(input.newPassword),
         failedLoginCount: 0,
-        ...(activated ? { status: 'ACTIVE' } : {}),
+        ...(activated ? { status: 'ACTIVE', invitationExpiresAt: null } : {}),
       });
       const sessionsRevoked = await this.repo.revokeSessions(tx, { userId: user.id }, now);
       await writeAudit(tx, {

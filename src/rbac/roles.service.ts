@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import type { AuthContext, RequestMeta } from '../auth/auth-context.js';
 import { writeAudit } from '../audit/audit.repository.js';
 import { RequestValidationError } from '../common/problems.js';
@@ -235,6 +236,32 @@ export class RolesService {
         meta,
       });
     });
+  }
+
+  /**
+   * Gives new users the system Employee role at SELF scope (docs/DECISIONS.md), in the caller's transaction.
+   * The caller audits it with the user's creation. Returns the assignment id for each user.
+   */
+  async assignDefaultRole(tx: TenantTransaction, tenantId: string, userIds: readonly string[]): Promise<Map<string, string>> {
+    const role = await this.repo.findSystemRoleId(tx, 'EMPLOYEE');
+    if (!role) {
+      throw new Error(`Tenant ${tenantId} has no Employee role. Run npm run roles:sync.`);
+    }
+    const rows = userIds.map((userId) => ({ id: randomUUID(), tenantId, userId, roleId: role.id, scope: 'SELF' as const, scopeId: null }));
+    await this.repo.createAssignments(tx, rows);
+    return new Map(rows.map((row) => [row.userId, row.id]));
+  }
+
+  /** Serializes everything that could leave the tenant without an active Tenant Admin. Call it first. */
+  lockTenantAdmins(tx: TenantTransaction, tenantId: string): Promise<void> {
+    return this.repo.lockTenant(tx, tenantId);
+  }
+
+  /** Before a user stops being active: refuses when they are the last active Tenant Admin. Needs lockTenantAdmins. */
+  async assertNotLastTenantAdminUser(tx: TenantTransaction, userId: string, userStatus: string): Promise<void> {
+    for (const assignment of await this.repo.assignmentsForUser(tx, userId)) {
+      await this.assertNotLastTenantAdmin(tx, assignment, userStatus);
+    }
   }
 
   /**

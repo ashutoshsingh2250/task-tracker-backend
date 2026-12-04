@@ -81,22 +81,38 @@ export async function seedSystemRoles(tx: TenantTransaction, tenantId: string): 
 }
 
 /** Gives a user the system Tenant Admin role at tenant scope, unless they already have it. Audited as SYSTEM. */
-export async function assignTenantAdmin(
+export function assignTenantAdmin(
   tx: TenantTransaction,
   tenantId: string,
   userId: string,
   tenantAdminRoleId: string,
   source: string,
 ): Promise<boolean> {
-  const existing = await tx.roleAssignment.findFirst({
-    where: { userId, roleId: tenantAdminRoleId, scope: 'TENANT' },
-    select: { id: true },
-  });
+  return assignSystemRole(tx, { tenantId, userId, roleId: tenantAdminRoleId, systemKey: 'TENANT_ADMIN', scope: 'TENANT', source });
+}
+
+/** Gives a user the default Employee role at SELF scope, unless they already have it. Audited as SYSTEM. */
+export function assignDefaultEmployee(
+  tx: TenantTransaction,
+  tenantId: string,
+  userId: string,
+  employeeRoleId: string,
+  source: string,
+): Promise<boolean> {
+  return assignSystemRole(tx, { tenantId, userId, roleId: employeeRoleId, systemKey: 'EMPLOYEE', scope: 'SELF', source });
+}
+
+async function assignSystemRole(
+  tx: TenantTransaction,
+  input: { tenantId: string; userId: string; roleId: string; systemKey: SystemRoleKey; scope: 'TENANT' | 'SELF'; source: string },
+): Promise<boolean> {
+  const { tenantId, userId, roleId, systemKey, scope, source } = input;
+  const existing = await tx.roleAssignment.findFirst({ where: { userId, roleId, scope }, select: { id: true } });
   if (existing) {
     return false;
   }
   const assignment = await tx.roleAssignment.create({
-    data: { tenantId, userId, roleId: tenantAdminRoleId, scope: 'TENANT', scopeId: null },
+    data: { tenantId, userId, roleId, scope, scopeId: null },
     select: { id: true },
   });
   await writeAudit(tx, {
@@ -105,7 +121,7 @@ export async function assignTenantAdmin(
     action: 'role_assignment.created',
     entityType: 'RoleAssignment',
     entityId: assignment.id,
-    after: { userId, roleId: tenantAdminRoleId, systemKey: 'TENANT_ADMIN', scope: 'TENANT', scopeId: null, source },
+    after: { userId, roleId, systemKey, scope, scopeId: null, source },
   });
   return true;
 }

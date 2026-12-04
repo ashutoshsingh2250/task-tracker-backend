@@ -4,7 +4,7 @@ import { writeAudit } from '../audit/audit.repository.js';
 import { isIanaTimezone } from '../common/timezone.js';
 import type { PrismaClient, Tenant } from '../generated/prisma/client.js';
 import { runInTenant } from '../prisma/prisma.service.js';
-import { assignTenantAdmin, seedSystemRoles } from '../rbac/seed-system-roles.js';
+import { assignDefaultEmployee, assignTenantAdmin, seedSystemRoles } from '../rbac/seed-system-roles.js';
 
 export interface FirstAdminInput {
   email: string;
@@ -15,7 +15,10 @@ export interface CreateTenantInput {
   name: string;
   slug: string;
   timezone: string;
-  /** The first user. Created INVITED with the Tenant Admin role; they set a password with the reset flow. */
+  /**
+   * The first user. Created INVITED with the Tenant Admin role and the default Employee role; they set a
+   * password with the reset flow.
+   */
   admin?: FirstAdminInput;
 }
 
@@ -93,6 +96,7 @@ export async function createTenant(owner: PrismaClient, input: CreateTenantInput
       after: { status: user.status, source: 'tenant:create' },
     });
     await assignTenantAdmin(tx, id, user.id, roles.roleIds.TENANT_ADMIN, 'tenant:create');
+    await assignDefaultEmployee(tx, id, user.id, roles.roleIds.EMPLOYEE, 'tenant:create');
     return { ...tenant, adminUserId: user.id };
   });
 }

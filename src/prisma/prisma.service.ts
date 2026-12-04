@@ -26,6 +26,7 @@ export async function runInTenant<T>(
   client: PrismaClient,
   tenantId: string,
   fn: (tx: TenantTransaction) => Promise<T>,
+  options: TenantTransactionOptions = {},
 ): Promise<T> {
   if (!UUID_PATTERN.test(tenantId)) {
     throw new InvalidTenantIdError();
@@ -33,7 +34,12 @@ export async function runInTenant<T>(
   return client.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
     return fn(tx);
-  });
+  }, options);
+}
+
+export interface TenantTransactionOptions {
+  /** Milliseconds before Prisma rolls the transaction back. Prisma's default is 5000. */
+  timeout?: number;
 }
 
 /** The only way the app reaches tenant data. Connects as app_user (DATABASE_URL), which RLS always applies to. */
@@ -44,8 +50,8 @@ export class PrismaService implements OnModuleDestroy {
     this.client = createPrismaClient(databaseUrl);
   }
 
-  withTenant<T>(tenantId: string, fn: (tx: TenantTransaction) => Promise<T>): Promise<T> {
-    return runInTenant(this.client, tenantId, fn);
+  withTenant<T>(tenantId: string, fn: (tx: TenantTransaction) => Promise<T>, options?: TenantTransactionOptions): Promise<T> {
+    return runInTenant(this.client, tenantId, fn, options);
   }
 
   /**

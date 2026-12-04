@@ -106,6 +106,11 @@ export class RbacRepository {
     return rows.map((row) => row.id);
   }
 
+  async userIdsMatching(tx: TenantTransaction, userIds: readonly string[], where: Prisma.UserWhereInput): Promise<string[]> {
+    const rows = await tx.user.findMany({ where: { AND: [{ id: { in: [...userIds] } }, where] }, select: { id: true } });
+    return rows.map((row) => row.id);
+  }
+
   findUserSummary(tx: TenantTransaction, userId: string) {
     return tx.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true, status: true } });
   }
@@ -198,9 +203,24 @@ export class RbacRepository {
     });
   }
 
-  /** Serializes changes that could remove the last Tenant Admin. Held until the transaction ends. */
+  /**
+   * Serializes changes that could remove the last Tenant Admin. Held until the transaction ends. NO KEY UPDATE
+   * conflicts with itself but not with the KEY SHARE lock every foreign-key insert takes on the tenant row, so
+   * other writes in the tenant (audit rows included) do not queue behind it or deadlock with it.
+   */
   async lockTenant(tx: TenantTransaction, tenantId: string): Promise<void> {
-    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId}::uuid FOR NO KEY UPDATE`;
+  }
+
+  findSystemRoleId(tx: TenantTransaction, systemKey: string) {
+    return tx.role.findFirst({ where: { systemKey }, select: { id: true } });
+  }
+
+  async createAssignments(
+    tx: TenantTransaction,
+    rows: { id: string; tenantId: string; userId: string; roleId: string; scope: RoleScope; scopeId: string | null }[],
+  ): Promise<void> {
+    await tx.roleAssignment.createMany({ data: rows });
   }
 
   /** Tenant-scope assignments of the system Tenant Admin role held by active users, other than one assignment. */

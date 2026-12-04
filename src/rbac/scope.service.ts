@@ -75,6 +75,74 @@ export class ScopeService {
     return user;
   }
 
+  /**
+   * Where a user would sit with these units, for placement checks. Each unit must be live; the finders hold a
+   * share lock on it until the transaction ends, so it cannot be deactivated under the new placement. Returns
+   * the fields whose unit is missing or deactivated.
+   */
+  async resolvePlacement(
+    tx: TenantTransaction,
+    userId: string,
+    input: PlacementInput,
+  ): Promise<{ placement: UserPlacement; missing: PlacementField[] }> {
+    const missing: PlacementField[] = [];
+    let legalEntityId: string | null = null;
+    if (input.siteId) {
+      const site = await this.repo.findSite(tx, input.siteId);
+      if (site) {
+        legalEntityId = site.legalEntityId;
+      } else {
+        missing.push('siteId');
+      }
+    }
+    let departmentPath: string[] = [];
+    if (input.departmentId) {
+      if (await this.repo.findDepartment(tx, input.departmentId)) {
+        departmentPath = await this.repo.departmentPath(tx, input.departmentId);
+      } else {
+        missing.push('departmentId');
+      }
+    }
+    if (input.teamId && !(await this.repo.findTeam(tx, input.teamId))) {
+      missing.push('teamId');
+    }
+    return {
+      placement: {
+        id: userId,
+        siteId: input.siteId,
+        legalEntityId,
+        departmentId: input.departmentId,
+        departmentPath,
+        teamId: input.teamId,
+      },
+      missing,
+    };
+  }
+
+  /**
+   * Whether the actor may put a user at this placement. Only grants on the org tree count: a SELF or REPORTS
+   * grant follows people, not places, so it never covers a new placement.
+   */
+  placementInScope(access: Access, permission: Permission, placement: UserPlacement): boolean {
+    return this.requireGrants(access, permission).some(
+      (grant) => grant.scope !== 'SELF' && grant.scope !== 'REPORTS' && grantCoversUser(grant, access.userId, placement, new Set()),
+    );
+  }
+
+  assertPlacementInScope(access: Access, permission: Permission, placement: UserPlacement): void {
+    if (!this.placementInScope(access, permission, placement)) {
+      throw new OutOfScopeError('You can only place people at sites, departments, and teams in your scope.');
+    }
+  }
+
+  /** Of these users, the ones the actor reaches with the permission. Empty when the actor lacks it. */
+  async usersInScope(tx: TenantTransaction, access: Access, permission: Permission, userIds: readonly string[]): Promise<Set<string>> {
+    if (userIds.length === 0 || !access.has(permission)) {
+      return new Set();
+    }
+    return new Set(await this.repo.userIdsMatching(tx, userIds, await this.userWhere(tx, access, permission)));
+  }
+
   /** Loads the parents of an assignment target and checks that it exists in the tenant. */
   async resolveTarget(tx: TenantTransaction, scope: RoleScope, scopeId: string | null): Promise<ScopeTarget> {
     if (SCOPES_WITHOUT_TARGET.has(scope)) {
@@ -221,6 +289,14 @@ export class ScopeService {
     }
     return new Set(await this.repo.reportIds(tx, access.userId));
   }
+}
+
+export type PlacementField = 'siteId' | 'departmentId' | 'teamId';
+
+export interface PlacementInput {
+  siteId: string | null;
+  departmentId: string | null;
+  teamId: string | null;
 }
 
 function scopeIdsOf(grants: readonly Grant[], scope: RoleScope): string[] {
