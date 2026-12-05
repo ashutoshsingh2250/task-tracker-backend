@@ -129,6 +129,11 @@ export class AttendancePolicyService {
     return resolveAttendancePolicy(this.defaults, await this.tenantOverrides(tx, tenantId), siteOverrides(site));
   }
 
+  /** The policy for punches by a user with no site: the defaults and the tenant's overrides. */
+  async effectivePolicyForTenant(tx: TenantTransaction, tenantId: string): Promise<AttendancePolicy> {
+    return resolveAttendancePolicy(this.defaults, await this.tenantOverrides(tx, tenantId));
+  }
+
   private async tenantOverrides(tx: TenantTransaction, tenantId: string): Promise<AttendancePolicyOverrides> {
     return tenantPolicyOverrides((await this.repo.tenantSettings(tx, tenantId)).settings);
   }

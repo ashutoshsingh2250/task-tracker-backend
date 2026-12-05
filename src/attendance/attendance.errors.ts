@@ -91,6 +91,42 @@ export class AssigneesOutOfScopeError extends DomainError {
   }
 }
 
+export class AlreadyCheckedInError extends DomainError {
+  constructor() {
+    super({ status: 409, code: 'already-checked-in', title: 'You are already checked in', detail: 'Check out before checking in again.' });
+  }
+}
+
+export class NotCheckedInError extends DomainError {
+  constructor() {
+    super({ status: 409, code: 'not-checked-in', title: 'You are not checked in', detail: 'Check in before checking out.' });
+  }
+}
+
+export class SelfieRequiredError extends DomainError {
+  constructor() {
+    super({ status: 422, code: 'selfie-required', title: 'A selfie is required to punch here', detail: 'Take a selfie and punch again.' });
+  }
+}
+
+/** Section 8.3.6: location is collected only after the user accepts the consent text. */
+export class ConsentRequiredError extends DomainError {
+  constructor() {
+    super({
+      status: 403,
+      code: 'consent-required',
+      title: 'Accept the location consent first',
+      detail: 'Punching records your location. Read and accept the consent text, then punch again.',
+    });
+  }
+}
+
+export class SelfieStorageUnavailableError extends DomainError {
+  constructor() {
+    super({ status: 503, code: 'selfie-storage-unavailable', title: 'Selfie storage is not available', detail: 'Try again in a few minutes.' });
+  }
+}
+
 export class HolidayExistsError extends DomainError {
   constructor() {
     super({

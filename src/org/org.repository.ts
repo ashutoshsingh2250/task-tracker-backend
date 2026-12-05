@@ -125,12 +125,12 @@ export class OrgRepository {
   }
 
   /**
-   * Whether any punch belongs to the site: through its geofence, or made by a user placed at the site (a site
-   * without geofences records punches with no geofenceId).
+   * Whether any punch belongs to the site: recorded there (siteId), through its geofence, or made by a user
+   * placed at the site (punches made before siteId was recorded).
    */
   async sitePunchExists(tx: TenantTransaction, siteId: string): Promise<boolean> {
     const found = await tx.punch.findFirst({
-      where: { OR: [{ geofence: { siteId } }, { user: { siteId } }] },
+      where: { OR: [{ siteId }, { geofence: { siteId } }, { user: { siteId } }] },
       select: { id: true },
     });
     return found !== null;

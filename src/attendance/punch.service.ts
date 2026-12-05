@@ -1,0 +1,330 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import type { AuthContext, RequestMeta } from '../auth/auth-context.js';
+import { Clock } from '../common/clock.js';
+import { addDays, localDate } from '../common/timezone.js';
+import { evaluatePunch, type PunchDecision, type RefusalCode } from '../geo/punch-evaluation.js';
+import { invalidField } from '../org/org-common.js';
+import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
+import type { Access } from '../rbac/access.js';
+import { ScopeService } from '../rbac/scope.service.js';
+import { type ShiftTiming, workDateForCheckIn } from './attendance-day.js';
+import { type DayEvaluation, AttendanceDayService, RecomputeDispatcher } from './attendance-day.service.js';
+import { AttendancePolicyService } from './attendance-policy.service.js';
+import { formatLocalTime, fromDateColumn, workingDaysFor } from './attendance-rules.js';
+import { auditAttendanceChange } from './attendance-common.js';
+import {
+  AlreadyCheckedInError,
+  ConsentRequiredError,
+  NotCheckedInError,
+  SelfieRequiredError,
+  SelfieStorageUnavailableError,
+} from './attendance.errors.js';
+import { AttendanceRepository } from './attendance.repository.js';
+import { type PunchRecord, PunchRepository } from './punch.repository.js';
+import { isSelfieKeyOf, SELFIE_CONTENT_TYPE, SELFIE_MAX_BYTES, SELFIE_UPLOAD_TTL_SECONDS, selfieKeyPrefix, SelfieStorage } from './selfie-storage.js';
+
+export interface PunchInput {
+  type: 'IN' | 'OUT';
+  lat: number;
+  lng: number;
+  accuracyM: number;
+  clientTime: string;
+  idempotencyKey: string;
+  deviceId?: string;
+  selfieKey?: string;
+}
+
+export interface PunchView {
+  id: string;
+  type: 'IN' | 'OUT';
+  serverTime: string;
+  clientTime: string | null;
+  position: { lat: number; lng: number };
+  accuracyM: number | null;
+  status: 'ACCEPTED' | 'FLAGGED' | 'REJECTED';
+  flags: string[];
+  rejectionReason: string | null;
+  geofenceId: string | null;
+  withinGeofence: boolean;
+  distanceM: number | null;
+  siteId: string | null;
+  workDate: string | null;
+  selfieKey: string | null;
+  source: string;
+}
+
+export interface DayView {
+  workDate: string;
+  status: string;
+  firstIn: string | null;
+  lastOut: string | null;
+  workedMinutes: number;
+  lateMinutes: number;
+  earlyOutMinutes: number;
+  overtimeMinutes: number;
+  breakMinutes: number;
+  shift: {
+    shiftId: string;
+    startTime: string;
+    endTime: string;
+    breakMinutes: number;
+    graceMinutes: number;
+    overtimeThresholdMinutes: number;
+    workingDays: string[];
+  } | null;
+}
+
+export interface PunchResult {
+  punch: PunchView;
+  day: DayView;
+  replayed: boolean;
+}
+
+/** How many recent device punches the travel and static-location checks read. */
+const RECENT_PUNCHES = 4;
+
+const REFUSALS: Record<RefusalCode, () => Error> = {
+  'already-checked-in': () => new AlreadyCheckedInError(),
+  'not-checked-in': () => new NotCheckedInError(),
+  'selfie-required': () => new SelfieRequiredError(),
+};
+
+/**
+ * The punch endpoint (PROJECT_SPEC.md Section 8.3.2). Evaluation is the pure evaluatePunch; this service
+ * loads its inputs under the user's row lock, saves the punch with its audit row in one transaction, and
+ * queues the day's recompute after the commit.
+ */
+@Injectable()
+export class PunchService {
+  private readonly logger = new Logger(PunchService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly repo: PunchRepository,
+    private readonly attendance: AttendanceRepository,
+    private readonly policies: AttendancePolicyService,
+    private readonly days: AttendanceDayService,
+    private readonly scope: ScopeService,
+    private readonly recompute: RecomputeDispatcher,
+    private readonly clock: Clock,
+    @Inject(SelfieStorage) private readonly selfies: SelfieStorage,
+  ) {}
+
+  /** A presigned upload for the caller's next selfie. The key is under the caller's own prefix. */
+  async createSelfieUpload(ctx: AuthContext) {
+    if (!this.selfies.available) {
+      throw new SelfieStorageUnavailableError();
+    }
+    const key = `${selfieKeyPrefix(ctx.tenantId, ctx.userId)}${randomUUID()}.jpg`;
+    const uploadUrl = await this.selfies.presignUpload(key).catch(() => {
+      throw new SelfieStorageUnavailableError();
+    });
+    return {
+      key,
+      uploadUrl,
+      method: 'PUT' as const,
+      headers: { 'Content-Type': SELFIE_CONTENT_TYPE },
+      maxBytes: SELFIE_MAX_BYTES,
+      expiresAt: new Date(this.clock.now().getTime() + SELFIE_UPLOAD_TTL_SECONDS * 1000).toISOString(),
+    };
+  }
+
+  async punch(ctx: AuthContext, access: Access, input: PunchInput, meta: RequestMeta): Promise<PunchResult> {
+    if (input.selfieKey) {
+      await this.checkSelfie(ctx, input.selfieKey);
+    }
+    const outcome = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
+      await this.scope.assertUser(tx, access, 'attendance:write', ctx.userId);
+      const actor = await this.repo.lockActor(tx, ctx.userId);
+      if (!actor) {
+        throw new Error('Punching user not found');
+      }
+      if (!actor.consentAt) {
+        throw new ConsentRequiredError();
+      }
+      const serverTime = this.clock.now();
+      const site = actor.siteId ? await this.attendance.findSite(tx, actor.siteId, 'share') : null;
+      const policy = site
+        ? await this.policies.effectivePolicyForSite(tx, ctx.tenantId, site)
+        : await this.policies.effectivePolicyForTenant(tx, ctx.tenantId);
+      const timezone = site?.timezone ?? actor.tenantTimezone;
+      const existingByKey = await this.repo.findByKey(tx, ctx.userId, input.idempotencyKey);
+      const lastCounted = await this.repo.lastCounted(tx, ctx.userId);
+      const lastFix = await this.repo.lastCountedDevicePunch(tx, ctx.userId);
+      const recent = await this.repo.recentDevicePunches(tx, ctx.userId, RECENT_PUNCHES);
+      const fences = site ? await this.repo.activeFences(tx, site.id) : [];
+
+      const decision: PunchDecision = evaluatePunch({
+        type: input.type,
+        serverTime,
+        clientTime: new Date(input.clientTime),
+        position: { lat: input.lat, lng: input.lng },
+        accuracyM: input.accuracyM,
+        hasSelfie: Boolean(input.selfieKey),
+        existingByKey,
+        lastCounted,
+        lastPlaced: lastFix ? placed(lastFix) : null,
+        recentPositions: recent.map((punch) => ({ lat: Number(punch.lat), lng: Number(punch.lng) })),
+        fences: fences.map((fence) => ({ id: fence.id, lat: Number(fence.centerLat), lng: Number(fence.centerLng), radiusM: fence.radiusM })),
+        policy,
+      });
+
+      if (decision.kind === 'refuse') {
+        throw REFUSALS[decision.code]();
+      }
+      if (decision.kind === 'replay') {
+        const punch = (await this.repo.findPunch(tx, decision.punchId))!;
+        return { punch, day: await this.dayFor(tx, ctx.userId, punch), replayed: true };
+      }
+
+      if (input.selfieKey && (await this.repo.selfieUsed(tx, input.selfieKey))) {
+        throw invalidField('selfieKey', 'This selfie was used for another punch. Take a new one.');
+      }
+      const workDate =
+        input.type === 'OUT' && lastCounted
+          ? (lastCounted.workDate ? fromDateColumn(lastCounted.workDate) : localDate(lastCounted.serverTime, timezone))
+          : await this.checkInWorkDate(tx, ctx.userId, serverTime, timezone);
+      const punch = await this.repo.insertPunch(tx, {
+        tenantId: ctx.tenantId,
+        userId: ctx.userId,
+        type: input.type,
+        serverTime,
+        clientTime: new Date(input.clientTime),
+        lat: input.lat,
+        lng: input.lng,
+        accuracyM: input.accuracyM,
+        geofenceId: decision.geofenceId,
+        withinGeofence: decision.withinGeofence,
+        distanceM: decision.distanceM === null ? null : Math.round(decision.distanceM * 10) / 10,
+        deviceId: input.deviceId ?? null,
+        ip: meta.ip ?? null,
+        userAgent: meta.userAgent ?? null,
+        status: decision.status,
+        flags: decision.flags,
+        rejectionReason: decision.rejection,
+        idempotencyKey: input.idempotencyKey,
+        selfieKey: input.selfieKey ?? null,
+        siteId: site?.id ?? null,
+        workDate,
+      });
+      await auditAttendanceChange(tx, ctx, meta, {
+        action: 'punch.created',
+        entityType: 'Punch',
+        entityId: punch.id,
+        after: {
+          ...punchAuditView(punch),
+          evaluation: decision.steps.filter((step) => step.outcome !== 'pass').map((step) => ({ step: step.step, outcome: step.outcome, reason: step.reason })),
+        },
+      });
+      return { punch, day: await this.dayFor(tx, ctx.userId, punch), replayed: false };
+    });
+
+    if (!outcome.replayed && outcome.punch.status !== 'REJECTED' && outcome.punch.workDate) {
+      const job = { tenantId: ctx.tenantId, userId: ctx.userId, workDate: fromDateColumn(outcome.punch.workDate) };
+      await this.recompute.dispatch(job).catch((error: unknown) => {
+        // The punch stands. The worker's sweep recomputes the day once Redis is back.
+        this.logger.warn(`Could not queue the attendance recompute for punch ${outcome.punch.id}: ${(error as Error).message}`);
+      });
+    }
+    return { punch: punchView(outcome.punch), day: dayView(outcome.day), replayed: outcome.replayed };
+  }
+
+  /** The selfie must be the caller's own upload, already in storage, a JPEG, and within the size limit. */
+  private async checkSelfie(ctx: AuthContext, key: string): Promise<void> {
+    if (!isSelfieKeyOf(key, ctx.tenantId, ctx.userId)) {
+      throw invalidField('selfieKey', 'Use a key from POST /attendance/selfie-uploads.');
+    }
+    if (!this.selfies.available) {
+      throw new SelfieStorageUnavailableError();
+    }
+    const object = await this.selfies.head(key).catch(() => {
+      throw new SelfieStorageUnavailableError();
+    });
+    if (!object) {
+      throw invalidField('selfieKey', 'Upload the selfie first.');
+    }
+    if (object.size === 0 || object.size > SELFIE_MAX_BYTES || object.contentType !== SELFIE_CONTENT_TYPE) {
+      throw invalidField('selfieKey', `Upload a JPEG of at most ${SELFIE_MAX_BYTES / (1024 * 1024)} MB.`);
+    }
+  }
+
+  private async checkInWorkDate(tx: TenantTransaction, userId: string, at: Date, timezone: string): Promise<string> {
+    const today = localDate(at, timezone);
+    const shifts = await this.repo.shiftsBetween(tx, userId, addDays(today, -1), today);
+    return workDateForCheckIn(at, timezone, (date) => shifts.get(date) ?? null);
+  }
+
+  private dayFor(tx: TenantTransaction, userId: string, punch: PunchRecord): Promise<DayEvaluation> {
+    const workDate = punch.workDate ? fromDateColumn(punch.workDate) : localDate(punch.serverTime, 'UTC');
+    return this.days.evaluate(tx, userId, workDate);
+  }
+}
+
+function placed(punch: PunchRecord) {
+  return { lat: Number(punch.lat), lng: Number(punch.lng), accuracyM: punch.accuracyM, serverTime: punch.serverTime };
+}
+
+export function punchView(punch: PunchRecord): PunchView {
+  return {
+    id: punch.id,
+    type: punch.type,
+    serverTime: punch.serverTime.toISOString(),
+    clientTime: punch.clientTime?.toISOString() ?? null,
+    position: { lat: Number(punch.lat), lng: Number(punch.lng) },
+    accuracyM: punch.accuracyM,
+    status: punch.status,
+    flags: punch.flags,
+    rejectionReason: punch.rejectionReason,
+    geofenceId: punch.geofenceId,
+    withinGeofence: punch.withinGeofence,
+    distanceM: punch.distanceM,
+    siteId: punch.siteId,
+    workDate: punch.workDate ? fromDateColumn(punch.workDate) : null,
+    selfieKey: punch.selfieKey,
+    source: punch.source,
+  };
+}
+
+/** No coordinates: audit rows are kept forever, and coordinates are deleted on the retention schedule (Section 8.3.6). */
+function punchAuditView(punch: PunchRecord) {
+  return {
+    type: punch.type,
+    serverTime: punch.serverTime.toISOString(),
+    status: punch.status,
+    flags: punch.flags,
+    rejectionReason: punch.rejectionReason,
+    geofenceId: punch.geofenceId,
+    withinGeofence: punch.withinGeofence,
+    siteId: punch.siteId,
+    workDate: punch.workDate ? fromDateColumn(punch.workDate) : null,
+    selfie: punch.selfieKey !== null,
+  };
+}
+
+function shiftTimingView(shift: ShiftTiming): NonNullable<DayView['shift']> {
+  return {
+    shiftId: shift.shiftId,
+    startTime: formatLocalTime(shift.startMinute),
+    endTime: formatLocalTime(shift.endMinute),
+    breakMinutes: shift.breakMinutes,
+    graceMinutes: shift.graceMinutes,
+    overtimeThresholdMinutes: shift.overtimeThresholdMinutes,
+    workingDays: workingDaysFor(shift.weeklyOff),
+  };
+}
+
+export function dayView(day: DayEvaluation): DayView {
+  return {
+    workDate: day.workDate,
+    status: day.result.status,
+    firstIn: day.result.firstIn?.toISOString() ?? null,
+    lastOut: day.result.lastOut?.toISOString() ?? null,
+    workedMinutes: day.result.workedMinutes,
+    lateMinutes: day.result.lateMinutes,
+    earlyOutMinutes: day.result.earlyOutMinutes,
+    overtimeMinutes: day.result.overtimeMinutes,
+    breakMinutes: day.result.breakMinutes,
+    shift: day.shift ? shiftTimingView(day.shift) : null,
+  };
+}

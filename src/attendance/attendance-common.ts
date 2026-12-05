@@ -5,7 +5,7 @@ import type { TenantTransaction } from '../prisma/prisma.service.js';
 
 export interface AttendanceAuditEntry {
   action: string;
-  entityType: 'Tenant' | 'Site' | 'Geofence' | 'Shift' | 'ShiftAssignment' | 'Holiday';
+  entityType: 'Tenant' | 'Site' | 'Geofence' | 'Shift' | 'ShiftAssignment' | 'Holiday' | 'Punch';
   entityId: string;
   before?: Prisma.InputJsonObject;
   after?: Prisma.InputJsonObject;

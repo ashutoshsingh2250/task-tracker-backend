@@ -1,6 +1,9 @@
 import { BullModule } from '@nestjs/bullmq';
 import { type DynamicModule, Module } from '@nestjs/common';
 import { LoggerModule } from 'nestjs-pino';
+import { ATTENDANCE_RECOMPUTE_QUEUE, AttendanceDayService } from './attendance/attendance-day.service.js';
+import { AttendanceRecomputeProcessor, RecomputeSweepScheduler } from './attendance/attendance-recompute.processor.js';
+import { PunchRepository } from './attendance/punch.repository.js';
 import { AuthRepository } from './auth/auth.repository.js';
 import { KeyedHasher } from './auth/keyed-hash.js';
 import {
@@ -35,7 +38,12 @@ export class WorkerModule {
         LoggerModule.forRoot(loggerParams(env)),
         ConfigModule.forRoot(env, secrets),
         BullModule.forRoot({ connection: { url: env.REDIS_URL } }),
-        BullModule.registerQueue({ name: OTP_DELIVERY_QUEUE }, { name: SECURITY_NOTICE_QUEUE }, { name: USER_INVITATION_QUEUE }),
+        BullModule.registerQueue(
+          { name: OTP_DELIVERY_QUEUE },
+          { name: SECURITY_NOTICE_QUEUE },
+          { name: USER_INVITATION_QUEUE },
+          { name: ATTENDANCE_RECOMPUTE_QUEUE },
+        ),
         PrismaModule.forRoot(env.DATABASE_URL),
       ],
       providers: [
@@ -68,6 +76,10 @@ export class WorkerModule {
         UsersRepository,
         InvitationService,
         InvitationProcessor,
+        PunchRepository,
+        AttendanceDayService,
+        AttendanceRecomputeProcessor,
+        RecomputeSweepScheduler,
       ],
     };
   }

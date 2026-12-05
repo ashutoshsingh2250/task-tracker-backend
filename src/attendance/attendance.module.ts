@@ -1,6 +1,11 @@
+import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
+import { ENV, SECRETS } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
+import type { Secrets } from '../config/secrets.js';
 import { RbacModule } from '../rbac/rbac.module.js';
+import { ATTENDANCE_RECOMPUTE_QUEUE, AttendanceDayService, QueueRecomputeDispatcher, RecomputeDispatcher } from './attendance-day.service.js';
 import { AttendancePolicyService } from './attendance-policy.service.js';
 import {
   AttendancePolicyController,
@@ -13,12 +18,19 @@ import {
 import { AttendanceRepository } from './attendance.repository.js';
 import { GeofencesService } from './geofences.service.js';
 import { HolidaysService } from './holidays.service.js';
+import { PunchController } from './punch.controller.js';
+import { PunchRepository } from './punch.repository.js';
+import { PunchService } from './punch.service.js';
+import { createSelfieStorage, SelfieStorage } from './selfie-storage.js';
 import { ShiftAssignmentsService } from './shift-assignments.service.js';
 import { ShiftsService } from './shifts.service.js';
 
-/** Attendance configuration (PROJECT_SPEC.md Section 8.3): policies, geofences, shifts, assignments, and holidays. */
+/**
+ * Attendance (PROJECT_SPEC.md Section 8.3): configuration (policies, geofences, shifts, assignments,
+ * holidays) and punching. Day recomputes run in the worker.
+ */
 @Module({
-  imports: [AuthModule, RbacModule],
+  imports: [AuthModule, RbacModule, BullModule.registerQueue({ name: ATTENDANCE_RECOMPUTE_QUEUE })],
   controllers: [
     AttendancePolicyController,
     SiteAttendancePolicyController,
@@ -26,8 +38,21 @@ import { ShiftsService } from './shifts.service.js';
     ShiftsController,
     ShiftAssignmentsController,
     HolidaysController,
+    PunchController,
   ],
-  providers: [AttendanceRepository, AttendancePolicyService, GeofencesService, ShiftsService, ShiftAssignmentsService, HolidaysService],
+  providers: [
+    AttendanceRepository,
+    AttendancePolicyService,
+    GeofencesService,
+    ShiftsService,
+    ShiftAssignmentsService,
+    HolidaysService,
+    PunchRepository,
+    AttendanceDayService,
+    PunchService,
+    { provide: RecomputeDispatcher, useClass: QueueRecomputeDispatcher },
+    { provide: SelfieStorage, inject: [ENV, SECRETS], useFactory: (env: Env, secrets: Secrets) => createSelfieStorage(env, secrets) },
+  ],
   exports: [AttendancePolicyService],
 })
 export class AttendanceModule {}
