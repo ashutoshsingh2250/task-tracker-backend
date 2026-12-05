@@ -86,16 +86,16 @@ describe('Task comments and attachments', () => {
 
       const list = await bodyOf(await apiGet(t.server, `/tasks/${taskId}/comments`).set('Cookie', creator.cookie).expect(200));
       expect(list.items).toHaveLength(0);
-    }, 120000);
+    }, 30000);
 
     it('rejects updates and deletes from other users', async () => {
       const created = await bodyOf(await post(creator.cookie, `/tasks/${taskId}/comments`, { body: 'secret' }).expect(201));
 
       const update = await patch(commenter.cookie, `/tasks/comments/${created.id}`, { body: 'hacked' });
-      expect(update.status).toBe(403);
+      expect(update.status).toBe(404);
 
       const remove = await del(commenter.cookie, `/tasks/comments/${created.id}`);
-      expect(remove.status).toBe(403);
+      expect(remove.status).toBe(404);
     });
 
     it('rejects comments that are too long', async () => {

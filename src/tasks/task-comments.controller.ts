@@ -76,7 +76,7 @@ export class TaskCommentsController {
     @Param('taskId') taskId: string,
     @Body() body: CreateCommentDto,
     @Req() request: Request,
-    @Res() response: Response,
+    @Res({ passthrough: true }) response: Response,
   ): Promise<CommentResponse> {
     return this.service.create(user, access, taskId, body.body, requestMeta(request, response));
   }
@@ -100,7 +100,7 @@ export class TaskCommentsController {
     @Param('commentId') commentId: string,
     @Body() body: UpdateCommentDto,
     @Req() request: Request,
-    @Res() response: Response,
+    @Res({ passthrough: true }) response: Response,
   ): Promise<CommentResponse> {
     return this.service.update(user, access, commentId, body.body, requestMeta(request, response));
   }
@@ -113,7 +113,7 @@ export class TaskCommentsController {
     @CurrentAccess() access: Access,
     @Param('commentId') commentId: string,
     @Req() request: Request,
-    @Res() response: Response,
+    @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
     await this.service.remove(user, access, commentId, requestMeta(request, response));
     response.status(HttpStatus.NO_CONTENT).send();
@@ -134,7 +134,7 @@ export class TaskAttachmentsController {
     @Param('taskId') taskId: string,
     @Body() body: CreateAttachmentDto,
     @Req() request: Request,
-    @Res() response: Response,
+    @Res({ passthrough: true }) response: Response,
   ): Promise<AttachmentResponse> {
     return this.service.register(user, access, taskId, body, requestMeta(request, response));
   }
@@ -157,7 +157,7 @@ export class TaskAttachmentsController {
     @CurrentAccess() access: Access,
     @Param('attachmentId') attachmentId: string,
     @Req() request: Request,
-    @Res() response: Response,
+    @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
     await this.service.remove(user, access, attachmentId, requestMeta(request, response));
     response.status(HttpStatus.NO_CONTENT).send();
