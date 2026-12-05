@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { OtpChannel, OtpPurpose, Prisma } from '../generated/prisma/client.js';
+import type { OtpChannel, OtpPurpose, Prisma, UserStatus } from '../generated/prisma/client.js';
 import type { TenantTransaction } from '../prisma/prisma.service.js';
 import type { LoginIdentifier } from './identifier.js';
 
@@ -36,6 +36,28 @@ export class AuthRepository {
 
   updateUser(tx: TenantTransaction, userId: string, data: Prisma.UserUpdateInput): Promise<AuthUser> {
     return tx.user.update({ where: { id: userId }, data, select: AUTH_USER_SELECT });
+  }
+
+  /** Locks the user's row for the rest of the transaction and returns its status, so status changes run one at a time. */
+  async lockUserStatus(tx: TenantTransaction, userId: string): Promise<UserStatus | null> {
+    const [row] = await tx.$queryRaw<{ status: UserStatus }[]>`SELECT status FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+    return row?.status ?? null;
+  }
+
+  /** Opens an active period; call under the user row lock. At most one can be open (user_active_periods_one_open_key). */
+  async openActivePeriod(tx: TenantTransaction, tenantId: string, userId: string, at: Date): Promise<void> {
+    await tx.userActivePeriod.create({ data: { tenantId, userId, startedAt: at } });
+  }
+
+  /**
+   * Closes the user's open period, if there is one; call under the user row lock. It ends at `at`, or 1 ms
+   * after it started when `at` is not later (two instances' clocks can disagree; so short a period covers
+   * no date).
+   */
+  closeActivePeriod(tx: TenantTransaction, userId: string, at: Date): Promise<number> {
+    return tx.$executeRaw`
+      UPDATE user_active_periods SET "endedAt" = GREATEST(${at}::timestamptz, "startedAt" + interval '1 millisecond')
+      WHERE "userId" = ${userId}::uuid AND "endedAt" IS NULL`;
   }
 
   /** Atomic, so concurrent failures all count. */

@@ -329,6 +329,7 @@ export class UsersService {
         );
       }
       const updated = await this.repo.updateUser(tx, userId, { status: 'DEACTIVATED', invitationExpiresAt: null });
+      await this.authRepo.closeActivePeriod(tx, userId, now);
       const sessionsRevoked = await this.authRepo.revokeSessions(tx, { userId }, now);
       await this.authRepo.supersedeOtps(tx, userId, 'PASSWORD_RESET', now);
       await writeAudit(tx, {
@@ -375,12 +376,16 @@ export class UsersService {
         throw new PlacementInactiveError(inactive);
       }
       const status = locked.hasPassword ? 'ACTIVE' : 'INVITED';
+      const now = this.clock.now();
       const updated = await this.repo.updateUser(tx, userId, {
         status,
         failedLoginCount: 0,
         lockedAt: null,
-        invitationExpiresAt: status === 'INVITED' ? invitationExpiry(this.clock.now()) : null,
+        invitationExpiresAt: status === 'INVITED' ? invitationExpiry(now) : null,
       });
+      if (status === 'ACTIVE') {
+        await this.authRepo.openActivePeriod(tx, ctx.tenantId, userId, now);
+      }
       await writeAudit(tx, {
         tenantId: ctx.tenantId,
         actorType: 'USER',

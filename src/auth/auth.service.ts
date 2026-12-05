@@ -213,6 +213,11 @@ export class AuthService {
     }
 
     const outcome = await this.prisma.withTenant(tenantId, async (tx): Promise<'ok' | 'invalid' | RequestValidationError> => {
+      // The row lock makes activation, and the active period it opens, happen once.
+      const status = await this.repo.lockUserStatus(tx, user.id);
+      if (status === null || status === 'DEACTIVATED') {
+        return 'invalid';
+      }
       const otp = await this.repo.findActiveOtp(tx, user.id, 'PASSWORD_RESET', now);
       if (!otp?.codeHash) {
         return 'invalid';
@@ -240,13 +245,16 @@ export class AuthService {
       if (violations.length > 0) {
         return passwordPolicyError('newPassword', violations);
       }
-      const activated = user.status === 'INVITED';
+      const activated = status === 'INVITED';
       await this.repo.updateOtp(tx, otp.id, { consumedAt: now });
       await this.repo.updateUser(tx, user.id, {
         passwordHash: await this.passwords.hash(input.newPassword),
         failedLoginCount: 0,
         ...(activated ? { status: 'ACTIVE', invitationExpiresAt: null } : {}),
       });
+      if (activated) {
+        await this.repo.openActivePeriod(tx, tenantId, user.id, now);
+      }
       const sessionsRevoked = await this.repo.revokeSessions(tx, { userId: user.id }, now);
       await writeAudit(tx, {
         tenantId,
