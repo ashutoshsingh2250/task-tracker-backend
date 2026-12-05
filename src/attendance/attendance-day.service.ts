@@ -13,7 +13,9 @@ import {
   computeAttendanceDay,
   dayCloseAt,
   dayFinalizesAt,
+  type DayPunch,
   type DayResult,
+  effectiveDayPunches,
   fullDayLeaveCovers,
   type ShiftTiming,
 } from './attendance-day.js';
@@ -99,7 +101,11 @@ export interface DayEvaluation {
   shift: ShiftTiming | null;
   closesAt: Date;
   policy: AttendancePolicy;
+  /** The punches the day is computed from (effectiveDayPunches). */
+  punches: DayPunch[];
+  /** Every counted punch of the date, superseded ones included. */
   punchCount: number;
+  active: boolean;
   result: DayResult;
   stored: DayRecord | null;
 }
@@ -146,17 +152,18 @@ export class AttendanceDayService {
       periods.map((period) => ({ startedOn: localDate(period.startedAt, timezone), endedOn: period.endedAt ? localDate(period.endedAt, timezone) : null })),
       workDate,
     );
+    const effective = effectiveDayPunches(punches);
     const result = computeAttendanceDay({
       workDate,
       timezone,
-      punches,
+      punches: effective,
       shift,
       ...context,
       onLeave: leaves.some((leave) => fullDayLeaveCovers(leave, workDate)),
       closed: this.clock.now().getTime() >= closesAt.getTime(),
       active,
     });
-    return { workDate, timezone, siteId, shift, closesAt, policy, punchCount: punches.length, result, stored };
+    return { workDate, timezone, siteId, shift, closesAt, policy, punches: effective, punchCount: punches.length, active, result, stored };
   }
 
   /** When a work date closes; until then a check-in toward it stays open. */
@@ -176,16 +183,41 @@ export class AttendanceDayService {
     return (await this.store(tx, tenantId, userId, workDate)).outcome;
   }
 
+  /**
+   * Recomputes the day after a regularization approval, in the approval's transaction: the only recompute
+   * of a finalized day, which is then finalized again (docs/DECISIONS.md, "Regularization requests and
+   * approval"). Returns the row as it now is.
+   */
+  async applyRegularization(tx: TenantTransaction, tenantId: string, userId: string, workDate: string, requestId: string): Promise<DayRecord | null> {
+    const { day, row } = await this.store(tx, tenantId, userId, workDate, { reopenFinalized: true });
+    if (!row || !day.stored?.finalizedAt) {
+      return row;
+    }
+    const saved = await this.repo.finalizeDay(tx, row.id, this.clock.now());
+    await writeAudit(tx, {
+      tenantId,
+      actorType: 'SYSTEM',
+      action: 'attendance_day.finalized',
+      entityType: 'AttendanceDay',
+      entityId: saved.id,
+      before: auditSnapshot(dayView(day.stored)),
+      after: auditSnapshot({ userId, ...dayView(saved), regularizationRequestId: requestId }),
+      meta: {},
+    });
+    return saved;
+  }
+
   /** recomputeIn, also returning the evaluation and the row as it now is. */
   private async store(
     tx: TenantTransaction,
     tenantId: string,
     userId: string,
     workDate: string,
+    options: { reopenFinalized?: boolean } = {},
   ): Promise<{ outcome: RecomputeOutcome; day: DayEvaluation; row: DayRecord | null }> {
     await this.repo.lockDay(tx, userId, workDate);
     const day = await this.evaluate(tx, tenantId, userId, workDate);
-    if (day.stored?.finalizedAt) {
+    if (day.stored?.finalizedAt && !options.reopenFinalized) {
       return { outcome: 'finalized', day, row: day.stored };
     }
     if (!day.result.record) {
@@ -348,12 +380,15 @@ export class AttendanceDayService {
     }
   }
 
-  /** Recomputes the day one last time and finalizes it, if it is due (also checked against its shift close). */
+  /**
+   * Recomputes the day one last time and finalizes it, if it is due (also checked against its shift close).
+   * A day with an open regularization request waits for the decision.
+   */
   async finalize(tenantId: string, userId: string, workDate: string): Promise<boolean> {
     return this.prisma.withTenant(tenantId, async (tx) => {
       const { day, row } = await this.store(tx, tenantId, userId, workDate);
       const now = this.clock.now();
-      if (!row || row.finalizedAt) {
+      if (!row || row.finalizedAt || row.status === 'REGULARIZATION_PENDING') {
         return false;
       }
       if (now.getTime() < dayFinalizesAt(workDate, day.timezone, day.closesAt, day.policy.regularizationWindowDays).getTime()) {

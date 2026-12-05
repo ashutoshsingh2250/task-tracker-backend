@@ -9,7 +9,7 @@ import {
   type Weekday,
 } from '../generated/prisma/client.js';
 import type { TenantTransaction } from '../prisma/prisma.service.js';
-import type { ApprovedLeave, DayResult, ShiftTiming } from './attendance-day.js';
+import type { ApprovedLeave, DayResult, ShiftTiming, StoredDayPunch } from './attendance-day.js';
 import { fromDateColumn, toDateColumn } from './attendance-rules.js';
 
 const PUNCH_SELECT = {
@@ -17,6 +17,7 @@ const PUNCH_SELECT = {
   userId: true,
   type: true,
   serverTime: true,
+  occurredAt: true,
   clientTime: true,
   lat: true,
   lng: true,
@@ -31,6 +32,7 @@ const PUNCH_SELECT = {
   selfieKey: true,
   siteId: true,
   workDate: true,
+  regularizationRequestId: true,
   createdAt: true,
 } satisfies Prisma.PunchSelect;
 
@@ -94,8 +96,42 @@ export interface NewPunch {
   workDate: string;
 }
 
+/** A punch a regularization approval created: when it happened, as approved, and nothing about a device. */
+export interface NewRegularizationPunch {
+  tenantId: string;
+  userId: string;
+  type: PunchType;
+  serverTime: Date;
+  occurredAt: Date;
+  siteId: string | null;
+  workDate: string;
+  regularizationRequestId: string;
+}
+
+/** A punch as an approver sees it: no position, accuracy, device, or selfie. */
+export interface ReviewPunch {
+  id: string;
+  type: PunchType;
+  serverTime: Date;
+  occurredAt: Date;
+  status: PunchStatus;
+  flags: PunchFlag[];
+  rejectionReason: PunchRejectionReason | null;
+  source: string;
+  regularizationRequestId: string | null;
+}
+
+/** A counted punch of a date, as the day is computed from it. */
+export interface DayPunchRecord extends StoredDayPunch {
+  type: PunchType;
+  siteId: string | null;
+}
+
 /** Punches that count toward attendance: not rejected. */
 const COUNTED = { status: { in: ['ACCEPTED', 'FLAGGED'] as PunchStatus[] } };
+
+/** Punches made on a device. Regularization punches never take part in the punch evaluation. */
+const DEVICE = { source: { not: 'REGULARIZATION' as const } };
 
 /** How far back the recompute sweep looks for days that missed their recompute. */
 export const SWEEP_LOOKBACK_DAYS = 7;
@@ -129,24 +165,18 @@ export class PunchRepository {
     return tx.punch.findUnique({ where: { id }, select: PUNCH_SELECT });
   }
 
-  /** The user's latest counted punch. */
+  /**
+   * The user's latest counted punch made on a device: what the state and duplicate checks compare with, and
+   * the previous position for the travel check.
+   */
   lastCounted(tx: TenantTransaction, userId: string): Promise<PunchRecord | null> {
-    return tx.punch.findFirst({ where: { userId, ...COUNTED }, orderBy: [{ serverTime: 'desc' }, { id: 'desc' }], select: PUNCH_SELECT });
-  }
-
-  /** The user's last counted punch made on a device: the previous position for the travel check. */
-  lastCountedDevicePunch(tx: TenantTransaction, userId: string): Promise<PunchRecord | null> {
-    return tx.punch.findFirst({
-      where: { userId, ...COUNTED, source: { not: 'REGULARIZATION' } },
-      orderBy: [{ serverTime: 'desc' }, { id: 'desc' }],
-      select: PUNCH_SELECT,
-    });
+    return tx.punch.findFirst({ where: { userId, ...COUNTED, ...DEVICE }, orderBy: [{ serverTime: 'desc' }, { id: 'desc' }], select: PUNCH_SELECT });
   }
 
   /** The user's latest punches made on a device (any status), newest first, for the static-location check. */
   recentDevicePunches(tx: TenantTransaction, userId: string, take: number): Promise<PunchRecord[]> {
     return tx.punch.findMany({
-      where: { userId, source: { not: 'REGULARIZATION' } },
+      where: { userId, ...DEVICE },
       orderBy: [{ serverTime: 'desc' }, { id: 'desc' }],
       take,
       select: PUNCH_SELECT,
@@ -166,11 +196,28 @@ export class PunchRepository {
       data: {
         ...data,
         source: 'WEB',
+        occurredAt: data.serverTime,
         lat: new Prisma.Decimal(data.lat.toFixed(6)),
         lng: new Prisma.Decimal(data.lng.toFixed(6)),
         workDate: toDateColumn(data.workDate),
       },
       select: PUNCH_SELECT,
+    });
+  }
+
+  insertRegularizationPunch(tx: TenantTransaction, data: NewRegularizationPunch): Promise<PunchRecord> {
+    return tx.punch.create({
+      data: { ...data, source: 'REGULARIZATION', status: 'ACCEPTED', flags: [], workDate: toDateColumn(data.workDate) },
+      select: PUNCH_SELECT,
+    });
+  }
+
+  /** Every punch toward a work date (any status or source), in the order they happened, for an approver. */
+  reviewPunches(tx: TenantTransaction, userId: string, workDate: string): Promise<ReviewPunch[]> {
+    return tx.punch.findMany({
+      where: { userId, workDate: toDateColumn(workDate) },
+      orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, type: true, serverTime: true, occurredAt: true, status: true, flags: true, rejectionReason: true, source: true, regularizationRequestId: true },
     });
   }
 
@@ -209,12 +256,12 @@ export class PunchRepository {
     return byDate;
   }
 
-  /** Counted punches toward a work date. */
-  dayPunches(tx: TenantTransaction, userId: string, workDate: string): Promise<{ type: PunchType; serverTime: Date; siteId: string | null }[]> {
+  /** Counted punches toward a work date, device and regularization, in the order they happened. */
+  dayPunches(tx: TenantTransaction, userId: string, workDate: string): Promise<DayPunchRecord[]> {
     return tx.punch.findMany({
       where: { userId, workDate: toDateColumn(workDate), ...COUNTED },
-      orderBy: [{ serverTime: 'asc' }, { id: 'asc' }],
-      select: { type: true, serverTime: true, siteId: true },
+      orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
+      select: { type: true, occurredAt: true, siteId: true, source: true, regularizationRequestId: true, createdAt: true },
     });
   }
 
@@ -227,23 +274,30 @@ export class PunchRepository {
       LEFT JOIN sites s ON s.id = COALESCE(
         (SELECT p."siteId" FROM punches p
          WHERE p."userId" = u.id AND p."workDate" = ${workDate}::date AND p."siteId" IS NOT NULL
-         ORDER BY p."serverTime", p.id LIMIT 1),
+         ORDER BY p."occurredAt", p.id LIMIT 1),
         (SELECT us.id FROM sites us WHERE us.id = u."siteId" AND us."deletedAt" IS NULL))
       WHERE u.id = ${userId}::uuid`;
     return row ?? { siteId: null, timezone: 'UTC' };
   }
 
-  /** The holiday and the approved leave touching the date (any day part) of a day. */
-  async dayContext(tx: TenantTransaction, userId: string, workDate: string, siteId: string | null): Promise<{ holiday: boolean; leaves: ApprovedLeave[] }> {
+  /** The holiday, the approved leave touching the date (any day part), and whether a regularization request for it is open. */
+  async dayContext(
+    tx: TenantTransaction,
+    userId: string,
+    workDate: string,
+    siteId: string | null,
+  ): Promise<{ holiday: boolean; leaves: ApprovedLeave[]; regularizationPending: boolean }> {
     const date = toDateColumn(workDate);
     const holiday = await tx.holiday.findFirst({ where: { date, OR: [{ siteId: null }, ...(siteId ? [{ siteId }] : [])] }, select: { id: true } });
     const leaves = await tx.leaveRequest.findMany({
       where: { userId, status: 'APPROVED', startDate: { lte: date }, endDate: { gte: date } },
       select: { startDate: true, endDate: true, startDayPart: true, endDayPart: true },
     });
+    const pending = await tx.regularizationRequest.findFirst({ where: { userId, workDate: date, status: 'PENDING' }, select: { id: true } });
     return {
       holiday: holiday !== null,
       leaves: leaves.map((leave) => ({ ...leave, startDate: fromDateColumn(leave.startDate), endDate: fromDateColumn(leave.endDate) })),
+      regularizationPending: pending !== null,
     };
   }
 
@@ -306,7 +360,7 @@ export class PunchRepository {
     });
   }
 
-  /** Marks a day final. Only finalization calls this; a finalized day is never recomputed. */
+  /** Marks a day final. Only finalization and a regularization approval on a finalized day call this. */
   finalizeDay(tx: TenantTransaction, id: string, at: Date): Promise<DayRecord> {
     return tx.attendanceDay.update({ where: { id }, data: { finalizedAt: at }, select: DAY_SELECT });
   }

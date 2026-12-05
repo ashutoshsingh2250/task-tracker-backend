@@ -21,7 +21,31 @@ export interface ShiftTiming {
 
 export interface DayPunch {
   type: 'IN' | 'OUT';
-  serverTime: Date;
+  /** When the person checked in or out: the server time of a device punch, the approved time of a regularization. */
+  occurredAt: Date;
+}
+
+/** A counted punch of a date as stored, before regularizations are applied. */
+export interface StoredDayPunch extends DayPunch {
+  source: string;
+  regularizationRequestId: string | null;
+  createdAt: Date;
+}
+
+/**
+ * The punches a day is computed from. With approved regularizations on the date, only the punches of the
+ * latest one (by when it was approved, that is when its punches were created) count; the device punches it
+ * corrects are kept but superseded. Without, all counted punches.
+ */
+export function effectiveDayPunches<T extends StoredDayPunch>(punches: readonly T[]): T[] {
+  const regularizations = punches.filter((punch) => punch.regularizationRequestId !== null);
+  if (regularizations.length === 0) {
+    return [...punches];
+  }
+  const latest = regularizations.reduce((a, b) =>
+    b.createdAt.getTime() > a.createdAt.getTime() || (b.createdAt.getTime() === a.createdAt.getTime() && b.regularizationRequestId! > a.regularizationRequestId!) ? b : a,
+  );
+  return regularizations.filter((punch) => punch.regularizationRequestId === latest.regularizationRequestId);
 }
 
 export type AttendanceReviewFlagValue = 'WORKED_ON_LEAVE' | 'WORKED_ON_HOLIDAY' | 'WORKED_ON_WEEKOFF';
@@ -40,13 +64,16 @@ export interface DayInput {
   closed: boolean;
   /** The user counted as active on the date (activeOnDate). */
   active: boolean;
+  /** The user has an open (PENDING) regularization request for the date. */
+  regularizationPending: boolean;
 }
 
 export interface DayResult {
   status: AttendanceStatusValue;
   /**
-   * Whether the day is stored. A day with punches always is. A day without is stored only once closed,
-   * for a user active on the date with a shift: as LEAVE, HOLIDAY, WEEKOFF, or ABSENT.
+   * Whether the day is stored. A day with punches or an open regularization request always is. A day
+   * without is stored only once closed, for a user active on the date with a shift: as LEAVE, HOLIDAY,
+   * WEEKOFF, or ABSENT.
    */
   record: boolean;
   reviewFlags: AttendanceReviewFlagValue[];
@@ -156,7 +183,7 @@ export function fullDayLeaveCovers(leave: ApprovedLeave, date: string): boolean 
  * length plus its threshold.
  */
 export function computeAttendanceDay(input: DayInput): DayResult {
-  const punches = [...input.punches].sort((a, b) => a.serverTime.getTime() - b.serverTime.getTime());
+  const punches = [...input.punches].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
   let openSince: Date | null = null;
   let lastPairEnd: Date | null = null;
   let firstIn: Date | null = null;
@@ -165,14 +192,14 @@ export function computeAttendanceDay(input: DayInput): DayResult {
   let breakMs = 0;
   for (const punch of punches) {
     if (punch.type === 'IN' && !openSince) {
-      openSince = punch.serverTime;
-      firstIn ??= punch.serverTime;
+      openSince = punch.occurredAt;
+      firstIn ??= punch.occurredAt;
       if (lastPairEnd) {
-        breakMs += punch.serverTime.getTime() - lastPairEnd.getTime();
+        breakMs += punch.occurredAt.getTime() - lastPairEnd.getTime();
       }
     } else if (punch.type === 'OUT' && openSince) {
-      pairedMs += punch.serverTime.getTime() - openSince.getTime();
-      lastOut = lastPairEnd = punch.serverTime;
+      pairedMs += punch.occurredAt.getTime() - openSince.getTime();
+      lastOut = lastPairEnd = punch.occurredAt;
       openSince = null;
     }
   }
@@ -213,17 +240,22 @@ export function computeAttendanceDay(input: DayInput): DayResult {
 }
 
 /**
- * Precedence (docs/DECISIONS.md, "Attendance day precedence"): approved full-day leave gives LEAVE;
- * otherwise a holiday HOLIDAY; otherwise a non-working weekday WEEKOFF; otherwise punches give
- * INCOMPLETE, HALF_DAY, or PRESENT; otherwise ABSENT. Punches on a leave, holiday, or week-off day win
- * over it, and the day is flagged for review (reviewFlags). A day without punches is recorded only when
- * closed, for a user active on the date with a shift. REGULARIZATION_PENDING is never set here.
+ * Precedence (docs/DECISIONS.md, "Attendance day precedence" and "Regularization requests and approval"):
+ * an open regularization request gives REGULARIZATION_PENDING, recorded like any other day (so closing the
+ * request never leaves a row the rules would not write); otherwise approved full-day
+ * leave gives LEAVE; otherwise a holiday HOLIDAY; otherwise a non-working weekday WEEKOFF; otherwise
+ * punches give INCOMPLETE, HALF_DAY, or PRESENT; otherwise ABSENT. Punches on a leave, holiday, or week-off
+ * day win over it, and the day is flagged for review (reviewFlags). A day without punches is recorded only
+ * when closed, for a user active on the date with a shift.
  */
 function dayStatus(
   input: DayInput,
   day: { hasPunches: boolean; open: boolean; workedMinutes: number; netMinutes: number | null },
 ): { status: AttendanceStatusValue; record: boolean } {
   const recordable = day.hasPunches || (input.closed && input.active && input.shift !== null);
+  if (input.regularizationPending) {
+    return { status: 'REGULARIZATION_PENDING', record: recordable };
+  }
   const dayOff: AttendanceStatusValue | null = input.onLeave ? 'LEAVE' : input.holiday ? 'HOLIDAY' : weekOff(input) ? 'WEEKOFF' : null;
   if (day.hasPunches) {
     const worked = day.open ? 'INCOMPLETE' : day.netMinutes !== null && day.workedMinutes < day.netMinutes / 2 ? 'HALF_DAY' : 'PRESENT';

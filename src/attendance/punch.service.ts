@@ -156,7 +156,6 @@ export class PunchService {
         lastCounted?.type === 'IN'
           ? await this.days.closesAt(tx, ctx.tenantId, ctx.userId, punchWorkDate(lastCounted, timezone))
           : null;
-      const lastFix = await this.repo.lastCountedDevicePunch(tx, ctx.userId);
       const recent = await this.repo.recentDevicePunches(tx, ctx.userId, RECENT_PUNCHES);
       const fences = site ? await this.repo.activeFences(tx, site.id) : [];
 
@@ -170,8 +169,8 @@ export class PunchService {
         existingByKey,
         lastCounted,
         openSessionClosesAt,
-        lastPlaced: lastFix ? placed(lastFix) : null,
-        recentPositions: recent.map((punch) => ({ lat: Number(punch.lat), lng: Number(punch.lng) })),
+        lastPlaced: lastCounted ? placed(lastCounted) : null,
+        recentPositions: recent.map(devicePosition),
         fences: fences.map((fence) => ({ id: fence.id, lat: Number(fence.centerLat), lng: Number(fence.centerLng), radiusM: fence.radiusM })),
         policy,
       });
@@ -270,8 +269,16 @@ function punchWorkDate(punch: PunchRecord, timezone: string): string {
   return punch.workDate ? fromDateColumn(punch.workDate) : localDate(punch.serverTime, timezone);
 }
 
+/** A device punch's position. Only regularization punches have none (punches_source_check), and they never get here. */
+function devicePosition(punch: PunchRecord): { lat: number; lng: number } {
+  if (punch.lat === null || punch.lng === null) {
+    throw new Error(`Punch ${punch.id} has no position`);
+  }
+  return { lat: Number(punch.lat), lng: Number(punch.lng) };
+}
+
 function placed(punch: PunchRecord) {
-  return { lat: Number(punch.lat), lng: Number(punch.lng), accuracyM: punch.accuracyM, serverTime: punch.serverTime };
+  return { ...devicePosition(punch), accuracyM: punch.accuracyM, serverTime: punch.serverTime };
 }
 
 export function punchView(punch: PunchRecord): PunchView {
@@ -280,13 +287,13 @@ export function punchView(punch: PunchRecord): PunchView {
     type: punch.type,
     serverTime: punch.serverTime.toISOString(),
     clientTime: punch.clientTime?.toISOString() ?? null,
-    position: { lat: Number(punch.lat), lng: Number(punch.lng) },
+    position: devicePosition(punch),
     accuracyM: punch.accuracyM,
     status: punch.status,
     flags: punch.flags,
     rejectionReason: punch.rejectionReason,
     geofenceId: punch.geofenceId,
-    withinGeofence: punch.withinGeofence,
+    withinGeofence: punch.withinGeofence ?? false,
     distanceM: punch.distanceM,
     siteId: punch.siteId,
     workDate: punch.workDate ? fromDateColumn(punch.workDate) : null,
