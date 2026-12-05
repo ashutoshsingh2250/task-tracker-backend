@@ -63,6 +63,12 @@ export class PrismaService implements OnModuleDestroy {
     return rows[0]?.id ?? null;
   }
 
+  /** Ids of active tenants, for the worker's scheduled jobs, through the SECURITY DEFINER function active_tenant_ids. */
+  async activeTenantIds(): Promise<string[]> {
+    const rows = await this.client.$queryRaw<{ id: string }[]>`SELECT id::text AS id FROM public.active_tenant_ids() AS id`;
+    return rows.map((row) => row.id);
+  }
+
   async onModuleDestroy(): Promise<void> {
     await this.client.$disconnect();
   }

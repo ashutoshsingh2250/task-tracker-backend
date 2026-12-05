@@ -87,6 +87,13 @@ enum AttendanceStatus {
   HOLIDAY
   WEEKOFF
   INCOMPLETE
+  HALF_DAY
+  REGULARIZATION_PENDING
+}
+
+enum PunchRejectionReason {
+  OUTSIDE_GEOFENCE // outside every active geofence of the site under BLOCK
+  NO_ACTIVE_GEOFENCE // the site has no active geofence under BLOCK
 }
 
 enum ApprovalStatus {
@@ -262,6 +269,7 @@ model Site {
   geofences   Geofence[]
   users       User[]
   holidays    Holiday[]
+  punches     Punch[]
 
   @@unique([tenantId, legalEntityId, name], map: "sites_unique_name")
   @@index([tenantId])
@@ -551,8 +559,9 @@ model Shift {
   createdAt                DateTime  @default(now()) @db.Timestamptz
   updatedAt                DateTime  @updatedAt @db.Timestamptz
 
-  tenant      Tenant            @relation(fields: [tenantId], references: [id])
-  assignments ShiftAssignment[]
+  tenant         Tenant            @relation(fields: [tenantId], references: [id])
+  assignments    ShiftAssignment[]
+  attendanceDays AttendanceDay[]
 
   // Partial in the migration: unique among live shifts only.
   @@unique([tenantId, name], map: "shifts_unique_name")
@@ -597,55 +606,73 @@ model Holiday {
 }
 
 model Punch {
-  id             String      @id @default(uuid()) @db.Uuid
-  tenantId       String      @db.Uuid
-  userId         String      @db.Uuid
-  type           PunchType
-  serverTime     DateTime    @default(now()) @db.Timestamptz
-  clientTime     DateTime?   @db.Timestamptz
-  lat            Decimal     @db.Decimal(9, 6)
-  lng            Decimal     @db.Decimal(9, 6)
-  accuracyM      Float?
-  geofenceId     String?     @db.Uuid
-  withinGeofence Boolean
-  deviceId       String?
-  ip             String?
-  userAgent      String?
-  status         PunchStatus
-  flags          PunchFlag[]
-  idempotencyKey String?
-  source         PunchSource
-  selfieKey      String?
-  createdAt      DateTime    @default(now()) @db.Timestamptz // append-only: no updatedAt
+  id              String                @id @default(uuid()) @db.Uuid
+  tenantId        String                @db.Uuid
+  userId          String                @db.Uuid
+  type            PunchType
+  serverTime      DateTime              @default(now()) @db.Timestamptz
+  clientTime      DateTime?             @db.Timestamptz
+  lat             Decimal               @db.Decimal(9, 6)
+  lng             Decimal               @db.Decimal(9, 6)
+  accuracyM       Float?
+  geofenceId      String?               @db.Uuid
+  withinGeofence  Boolean
+  deviceId        String?
+  ip              String?
+  userAgent       String?
+  status          PunchStatus
+  flags           PunchFlag[]
+  idempotencyKey  String?
+  source          PunchSource
+  selfieKey       String?               @unique
+  siteId          String?               @db.Uuid // the user's site when the punch was made
+  workDate        DateTime?             @db.Date // the attendance day the punch counts toward, in the site's timezone
+  distanceM       Float? // to the nearest active geofence of the site
+  rejectionReason PunchRejectionReason? // set exactly when status is REJECTED
+  createdAt       DateTime              @default(now()) @db.Timestamptz // append-only: no updatedAt
 
   tenant         Tenant                 @relation(fields: [tenantId], references: [id])
   user           User                   @relation(fields: [userId], references: [id])
   geofence       Geofence?              @relation(fields: [geofenceId], references: [id])
+  site           Site?                  @relation(fields: [siteId], references: [id], onDelete: Restrict)
   regularization RegularizationRequest?
 
   @@unique([userId, idempotencyKey])
   @@index([tenantId, userId, serverTime])
+  @@index([tenantId, userId, workDate])
   @@map("punches")
 }
 
 model AttendanceDay {
-  id              String           @id @default(uuid()) @db.Uuid
-  tenantId        String           @db.Uuid
-  userId          String           @db.Uuid
-  workDate        DateTime         @db.Date // computed in the site's timezone
-  firstIn         DateTime?        @db.Timestamptz
-  lastOut         DateTime?        @db.Timestamptz
-  workedMinutes   Int              @default(0)
-  lateMinutes     Int              @default(0)
-  earlyOutMinutes Int              @default(0)
-  overtimeMinutes Int              @default(0)
-  status          AttendanceStatus
-  computedAt      DateTime         @db.Timestamptz
-  createdAt       DateTime         @default(now()) @db.Timestamptz
-  updatedAt       DateTime         @updatedAt @db.Timestamptz
+  id                            String           @id @default(uuid()) @db.Uuid
+  tenantId                      String           @db.Uuid
+  userId                        String           @db.Uuid
+  workDate                      DateTime         @db.Date // computed in the site's timezone
+  firstIn                       DateTime?        @db.Timestamptz
+  lastOut                       DateTime?        @db.Timestamptz
+  workedMinutes                 Int              @default(0)
+  lateMinutes                   Int              @default(0)
+  earlyOutMinutes               Int              @default(0)
+  overtimeMinutes               Int              @default(0)
+  breakMinutes                  Int              @default(0) // gaps between a check-out and the next check-in
+  punchCount                    Int              @default(0) // counted punches the day was computed from; the recompute sweep compares it
+  status                        AttendanceStatus
+  computedAt                    DateTime         @db.Timestamptz
+  // The shift timing the day was first computed with, kept so a later shift edit does not change history.
+  // All null when no shift applied (CHECK in the migration).
+  shiftId                       String?          @db.Uuid
+  shiftStartMinute              Int?
+  shiftEndMinute                Int?
+  shiftBreakMinutes             Int?
+  shiftGraceMinutes             Int?
+  shiftOvertimeThresholdMinutes Int?
+  shiftWeeklyOff                Weekday[]        @default([])
+  createdAt                     DateTime         @default(now()) @db.Timestamptz
+  updatedAt                     DateTime         @updatedAt @db.Timestamptz
 
   tenant Tenant @relation(fields: [tenantId], references: [id])
   user   User   @relation(fields: [userId], references: [id])
+  shift  Shift? @relation(fields: [shiftId], references: [id], onDelete: Restrict)
 
   @@unique([userId, workDate])
   @@index([tenantId, workDate])

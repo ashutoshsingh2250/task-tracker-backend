@@ -377,7 +377,129 @@ describe('Migrations on a fresh database', () => {
     const definers = await owner.$queryRaw<{ name: string }[]>`
       SELECT p.proname AS "name" FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
-      WHERE p.prosecdef`;
-    expect(definers).toEqual([{ name: 'tenant_id_for_slug' }]);
+      WHERE p.prosecdef
+      ORDER BY p.proname`;
+    expect(definers).toEqual([{ name: 'active_tenant_ids' }, { name: 'tenant_id_for_slug' }]);
+  });
+
+  it('defines active_tenant_ids as a SECURITY DEFINER function that only app_user can run, listing active tenants only (migration attendance_punch)', async () => {
+    const [fn] = await owner.$queryRaw<
+      { owner: string; securityDefiner: boolean; config: string[] | null; args: string; returns: string; publicCanRun: boolean; executeGrantees: string[] }[]
+    >`
+      SELECT pg_get_userbyid(p.proowner) AS "owner",
+             p.prosecdef AS "securityDefiner",
+             p.proconfig AS "config",
+             pg_get_function_identity_arguments(p.oid) AS "args",
+             pg_get_function_result(p.oid) AS "returns",
+             EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                     WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS "publicCanRun",
+             ARRAY(SELECT DISTINCT pg_get_userbyid(a.grantee) FROM aclexplode(p.proacl) a
+                   WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner ORDER BY 1)::text[] AS "executeGrantees"
+      FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
+      WHERE p.proname = 'active_tenant_ids'`;
+    expect(fn).toEqual({
+      owner: 'tasktracker_owner',
+      securityDefiner: true,
+      config: ['search_path=pg_catalog, public'],
+      args: '',
+      returns: 'SETOF uuid',
+      publicCanRun: false,
+      executeGrantees: ['app_user'],
+    });
+
+    const active = await seedTenantWithPunch(owner);
+    const suspended = await seedTenantWithPunch(owner);
+    await runInTenant(owner, suspended.tenant.id, (tx) => tx.tenant.update({ where: { id: suspended.tenant.id }, data: { status: 'SUSPENDED' } }));
+    const app = appClient({ poolSize: 1 });
+    try {
+      const ids = (await app.$queryRaw<{ id: string }[]>`SELECT id::text AS id FROM public.active_tenant_ids() AS id`).map((r) => r.id);
+      expect(ids).toContain(active.tenant.id);
+      expect(ids).not.toContain(suspended.tenant.id);
+      // The directory setting does not outlive the call.
+      expect(await app.$queryRaw<{ tenants: number }[]>`SELECT count(*)::int AS tenants FROM tenants`).toEqual([{ tenants: 0 }]);
+    } finally {
+      await app.$disconnect();
+    }
+  });
+
+  it('constrains punches and attendance days (migrations attendance_punch and attendance_day_punch_count)', async () => {
+    const constraints = await owner.$queryRaw<{ name: string; table: string }[]>`
+      SELECT conname AS "name", conrelid::regclass::text AS "table" FROM pg_constraint
+      WHERE conname IN ('punches_position_check', 'punches_measurements_check', 'punches_rejection_check',
+                        'attendance_days_minutes_check', 'attendance_days_shift_snapshot_check', 'attendance_days_punch_count_check',
+                        'punches_siteId_fkey', 'attendance_days_shiftId_fkey')
+      ORDER BY conname`;
+    expect(constraints.map((c) => c.name)).toEqual([
+      'attendance_days_minutes_check',
+      'attendance_days_punch_count_check',
+      'attendance_days_shiftId_fkey',
+      'attendance_days_shift_snapshot_check',
+      'punches_measurements_check',
+      'punches_position_check',
+      'punches_rejection_check',
+      'punches_siteId_fkey',
+    ]);
+    const restrict = await owner.$queryRaw<{ name: string; onDelete: string; onUpdate: string }[]>`
+      SELECT conname AS "name", confdeltype::text AS "onDelete", confupdtype::text AS "onUpdate" FROM pg_constraint
+      WHERE conname IN ('punches_siteId_fkey', 'attendance_days_shiftId_fkey') ORDER BY conname`;
+    // r = RESTRICT: deleting a site or shift never rewrites a punch (append-only) or a stored day.
+    expect(restrict.map((r) => r.onDelete)).toEqual(['r', 'r']);
+
+    const indexes = await owner.$queryRaw<{ name: string; definition: string }[]>`
+      SELECT c.relname AS "name", pg_get_indexdef(i.indexrelid) AS "definition"
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE c.relname IN ('punches_selfieKey_key', 'punches_tenantId_userId_workDate_idx')
+      ORDER BY c.relname`;
+    expect(indexes.map((i) => i.name)).toEqual(['punches_selfieKey_key', 'punches_tenantId_userId_workDate_idx']);
+    expect(indexes[0].definition).toContain('UNIQUE');
+
+    const enums = await owner.$queryRaw<{ type: string; labels: string[] }[]>`
+      SELECT t.typname AS "type", array_agg(e.enumlabel ORDER BY e.enumsortorder)::text[] AS "labels"
+      FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
+      WHERE t.typname IN ('AttendanceStatus', 'PunchRejectionReason')
+      GROUP BY t.typname ORDER BY t.typname`;
+    expect(enums).toEqual([
+      { type: 'AttendanceStatus', labels: ['PRESENT', 'ABSENT', 'LEAVE', 'HOLIDAY', 'WEEKOFF', 'INCOMPLETE', 'HALF_DAY', 'REGULARIZATION_PENDING'] },
+      { type: 'PunchRejectionReason', labels: ['OUTSIDE_GEOFENCE', 'NO_ACTIVE_GEOFENCE'] },
+    ]);
+  });
+
+  it('rejects invalid punch and attendance day rows, and app_user cannot update or delete a punch', async () => {
+    const { tenant, user, punch } = await seedTenantWithPunch(owner);
+    const tenantId = tenant.id;
+    const inTenant = <T>(fn: (tx: TenantTransaction) => Promise<T>) => runInTenant(owner, tenantId, fn);
+    const base = { tenantId, userId: user.id, type: 'IN' as const, lat: '18.520400', lng: '73.856700', withinGeofence: true, source: 'WEB' as const };
+
+    await expect(inTenant((tx) => tx.punch.create({ data: { ...base, status: 'ACCEPTED', accuracyM: -1 } }))).rejects.toThrow(/punches_measurements_check/);
+    await expect(inTenant((tx) => tx.punch.create({ data: { ...base, status: 'ACCEPTED', distanceM: -0.5 } }))).rejects.toThrow(/punches_measurements_check/);
+    await expect(inTenant((tx) => tx.punch.create({ data: { ...base, status: 'REJECTED' } }))).rejects.toThrow(/punches_rejection_check/);
+    await expect(
+      inTenant((tx) => tx.punch.create({ data: { ...base, status: 'FLAGGED', rejectionReason: 'OUTSIDE_GEOFENCE' } })),
+    ).rejects.toThrow(/punches_rejection_check/);
+    await inTenant((tx) => tx.punch.create({ data: { ...base, status: 'REJECTED', rejectionReason: 'NO_ACTIVE_GEOFENCE', withinGeofence: false } }));
+    const selfieKey = `tenants/${tenantId}/selfies/${user.id}/${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}.jpg`;
+    await inTenant((tx) => tx.punch.create({ data: { ...base, status: 'ACCEPTED', selfieKey } }));
+    await expect(inTenant((tx) => tx.punch.create({ data: { ...base, status: 'ACCEPTED', selfieKey } }))).rejects.toThrow(
+      /punches_selfieKey_key|Unique constraint/,
+    );
+
+    const day = (data: Record<string, unknown>) =>
+      inTenant((tx) => tx.attendanceDay.create({ data: { tenantId, userId: user.id, workDate: new Date('2030-02-01'), status: 'PRESENT', computedAt: new Date(), ...data } }));
+    await expect(day({ workedMinutes: -1 })).rejects.toThrow(/attendance_days_minutes_check/);
+    await expect(day({ breakMinutes: -1 })).rejects.toThrow(/attendance_days_minutes_check/);
+    await expect(day({ punchCount: -1 })).rejects.toThrow(/attendance_days_punch_count_check/);
+    // A shift snapshot is all or nothing.
+    await expect(day({ shiftStartMinute: 540 })).rejects.toThrow(/attendance_days_shift_snapshot_check/);
+
+    const app = appClient({ poolSize: 1 });
+    try {
+      await expect(
+        runInTenant(app, tenantId, (tx) => tx.punch.update({ where: { id: punch.id }, data: { status: 'FLAGGED' } })),
+      ).rejects.toThrow(/permission denied/);
+      await expect(runInTenant(app, tenantId, (tx) => tx.punch.delete({ where: { id: punch.id } }))).rejects.toThrow(/permission denied/);
+    } finally {
+      await app.$disconnect();
+    }
   });
 });
