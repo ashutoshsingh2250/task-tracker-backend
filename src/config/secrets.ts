@@ -7,6 +7,7 @@ export interface Secrets {
   /** AES-256-GCM key for TOTP secrets. */
   mfaEncryptionKey: Buffer;
   smtpAuth?: { user: string; pass: string };
+  s3Credentials?: { accessKeyId: string; secretAccessKey: string };
 }
 
 export const MIN_SESSION_SECRET_BYTES = 32;
@@ -54,5 +55,13 @@ export function loadSecrets(env: Env): Secrets {
       ? { user: readSecret('SMTP_USER_FILE', env.SMTP_USER_FILE), pass: readSecret('SMTP_PASS_FILE', env.SMTP_PASS_FILE) }
       : undefined;
 
-  return { sessionSecret, mfaEncryptionKey, smtpAuth };
+  const s3Credentials =
+    env.S3_ACCESS_KEY_FILE && env.S3_SECRET_KEY_FILE
+      ? {
+          accessKeyId: readSecret('S3_ACCESS_KEY_FILE', env.S3_ACCESS_KEY_FILE),
+          secretAccessKey: readSecret('S3_SECRET_KEY_FILE', env.S3_SECRET_KEY_FILE),
+        }
+      : undefined;
+
+  return { sessionSecret, mfaEncryptionKey, smtpAuth, s3Credentials };
 }

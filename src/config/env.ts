@@ -29,6 +29,14 @@ export const envSchema = z
       emptyToUndefined,
       z.coerce.number().int().min(ACCURACY_THRESHOLD_LIMITS.min).max(ACCURACY_THRESHOLD_LIMITS.max).default(100),
     ),
+    // S3-compatible object storage for selfies. Optional as a group: without it, selfie uploads answer 503.
+    S3_ENDPOINT: z.preprocess(emptyToUndefined, z.url({ protocol: /^https?$/ }).optional()),
+    // The endpoint browsers upload to, when it differs from the one the API reaches (for example inside Docker).
+    S3_PUBLIC_ENDPOINT: z.preprocess(emptyToUndefined, z.url({ protocol: /^https?$/ }).optional()),
+    S3_BUCKET: z.preprocess(emptyToUndefined, z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/).optional()),
+    S3_REGION: z.preprocess(emptyToUndefined, z.string().regex(/^[a-z0-9-]{2,32}$/).default('us-east-1')),
+    S3_ACCESS_KEY_FILE: optionalPath,
+    S3_SECRET_KEY_FILE: optionalPath,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && new URL(env.APP_BASE_URL).protocol !== 'https:') {
@@ -37,6 +45,18 @@ export const envSchema = z
     if (Boolean(env.SMTP_USER_FILE) !== Boolean(env.SMTP_PASS_FILE)) {
       const missing = env.SMTP_USER_FILE ? 'SMTP_PASS_FILE' : 'SMTP_USER_FILE';
       ctx.addIssue({ code: 'custom', path: [missing], message: 'Set both SMTP_USER_FILE and SMTP_PASS_FILE, or neither' });
+    }
+    const s3 = { S3_ENDPOINT: env.S3_ENDPOINT, S3_BUCKET: env.S3_BUCKET, S3_ACCESS_KEY_FILE: env.S3_ACCESS_KEY_FILE, S3_SECRET_KEY_FILE: env.S3_SECRET_KEY_FILE };
+    const set = Object.values(s3).filter(Boolean).length;
+    if (set > 0 && set < 4) {
+      for (const [name, value] of Object.entries(s3)) {
+        if (!value) {
+          ctx.addIssue({ code: 'custom', path: [name], message: 'Set S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_FILE, and S3_SECRET_KEY_FILE, or none' });
+        }
+      }
+    }
+    if (env.S3_PUBLIC_ENDPOINT && !env.S3_ENDPOINT) {
+      ctx.addIssue({ code: 'custom', path: ['S3_PUBLIC_ENDPOINT'], message: 'Needs S3_ENDPOINT' });
     }
   });
 

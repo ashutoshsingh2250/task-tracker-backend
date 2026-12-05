@@ -56,4 +56,10 @@ describe('loadSecrets', () => {
     const secrets = loadSecrets(env({ SMTP_USER_FILE: file('user', 'mailer\n'), SMTP_PASS_FILE: file('pass', 'example-pass') }));
     expect(secrets.smtpAuth).toEqual({ user: 'mailer', pass: 'example-pass' });
   });
+
+  it('reads S3 credentials when both files are set', () => {
+    expect(loadSecrets(env({})).s3Credentials).toBeUndefined();
+    const secrets = loadSecrets(env({ S3_ACCESS_KEY_FILE: file('s3a', 'example-access\n'), S3_SECRET_KEY_FILE: file('s3s', 'example-secret') }));
+    expect(secrets.s3Credentials).toEqual({ accessKeyId: 'example-access', secretAccessKey: 'example-secret' });
+  });
 });

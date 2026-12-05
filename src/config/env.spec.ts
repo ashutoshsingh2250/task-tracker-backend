@@ -23,7 +23,24 @@ describe('parseEnv', () => {
       SMTP_PORT: 1025,
       GEO_OUTSIDE_FENCE_DEFAULT: 'FLAG',
       GEO_ACCURACY_THRESHOLD_M: 100,
+      S3_REGION: 'us-east-1',
     });
+  });
+
+  it('takes the S3 settings as a group of four, or none', () => {
+    const s3 = {
+      S3_ENDPOINT: 'http://127.0.0.1:8333',
+      S3_BUCKET: 'task-tracker-local',
+      S3_ACCESS_KEY_FILE: '/run/secrets/s3_access_key',
+      S3_SECRET_KEY_FILE: '/run/secrets/s3_secret_key',
+    };
+    expect(parseEnv({ ...validEnv, ...s3, S3_PUBLIC_ENDPOINT: '' })).toMatchObject({ ...s3, S3_REGION: 'us-east-1' });
+    expect(parseEnv({ ...validEnv, S3_ENDPOINT: '', S3_BUCKET: '' }).S3_ENDPOINT).toBeUndefined();
+    expect(() => parseEnv({ ...validEnv, S3_ENDPOINT: s3.S3_ENDPOINT, S3_BUCKET: s3.S3_BUCKET })).toThrow(
+      new InvalidEnvError(['S3_ACCESS_KEY_FILE', 'S3_SECRET_KEY_FILE']),
+    );
+    expect(() => parseEnv({ ...validEnv, S3_PUBLIC_ENDPOINT: 'https://files.example.com' })).toThrow(new InvalidEnvError(['S3_PUBLIC_ENDPOINT']));
+    expect(() => parseEnv({ ...validEnv, ...s3, S3_BUCKET: 'Not_A_Bucket' })).toThrow(new InvalidEnvError(['S3_BUCKET']));
   });
 
   it('reads the attendance defaults, treats empty as unset, and rejects unsafe values', () => {
