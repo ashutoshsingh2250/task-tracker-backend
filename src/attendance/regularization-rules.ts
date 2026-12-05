@@ -18,6 +18,8 @@ export const COMMENT_MAX_LENGTH = 500;
 export const MAX_OPEN_REQUESTS = 31;
 /** Requests one user may create per local day (site timezone), whatever happens to them afterwards. */
 export const MAX_REQUESTS_PER_DAY = 5;
+/** Approved corrections of one user's date, superseded ones included. */
+export const MAX_APPROVED_PER_DATE = 3;
 const MAX_SPAN_MS = 24 * 3600_000;
 
 export type RequestDateRefusal = 'future' | 'window-closed';

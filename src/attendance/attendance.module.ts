@@ -15,9 +15,13 @@ import {
   ShiftsController,
   SiteAttendancePolicyController,
 } from './attendance.controller.js';
+import { AttendanceViewsController } from './attendance-views.controller.js';
+import { AttendanceViewsRepository } from './attendance-views.repository.js';
+import { AttendanceViewsService } from './attendance-views.service.js';
 import { AttendanceRepository } from './attendance.repository.js';
 import { GeofencesService } from './geofences.service.js';
 import { HolidaysService } from './holidays.service.js';
+import { PunchReviewService } from './punch-review.service.js';
 import { PunchController } from './punch.controller.js';
 import { PunchRepository } from './punch.repository.js';
 import { PunchService } from './punch.service.js';
@@ -45,6 +49,7 @@ import { ShiftsService } from './shifts.service.js';
     HolidaysController,
     PunchController,
     RegularizationController,
+    AttendanceViewsController,
   ],
   providers: [
     AttendanceRepository,
@@ -60,6 +65,9 @@ import { ShiftsService } from './shifts.service.js';
     PunchService,
     RegularizationRepository,
     RegularizationService,
+    AttendanceViewsRepository,
+    AttendanceViewsService,
+    PunchReviewService,
     { provide: RecomputeDispatcher, useClass: QueueRecomputeDispatcher },
     { provide: SelfieStorage, inject: [ENV, SECRETS], useFactory: (env: Env, secrets: Secrets) => createSelfieStorage(env, secrets) },
   ],

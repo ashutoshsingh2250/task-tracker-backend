@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { runInTenant, type TenantTransaction } from '../../src/prisma/prisma.service.js';
@@ -105,6 +106,9 @@ describe('Migrations on a fresh database', () => {
     expect(byTable.user_active_periods).toEqual(['INSERT', 'SELECT', 'UPDATE']);
     // Regularization requests are cancelled, never deleted.
     expect(byTable.regularization_requests).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    // Punch reviews and view events are append-only.
+    expect(byTable.punch_reviews).toEqual(['INSERT', 'SELECT']);
+    expect(byTable.attendance_view_events).toEqual(['INSERT', 'SELECT']);
 
     const fullAccess = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
     const restricted = new Set([
@@ -115,6 +119,8 @@ describe('Migrations on a fresh database', () => {
       'user_imports',
       'user_active_periods',
       'regularization_requests',
+      'punch_reviews',
+      'attendance_view_events',
       '_prisma_migrations',
     ]);
     const wrong = grants
@@ -546,7 +552,8 @@ describe('Migrations on a fresh database', () => {
     const enums = await owner.$queryRaw<{ labels: string[] }[]>`
       SELECT array_agg(e.enumlabel ORDER BY e.enumsortorder)::text[] AS "labels"
       FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid WHERE t.typname = 'AttendanceReviewFlag'`;
-    expect(enums).toEqual([{ labels: ['WORKED_ON_LEAVE', 'WORKED_ON_HOLIDAY', 'WORKED_ON_WEEKOFF'] }]);
+    // PUNCH_REJECTED_ON_REVIEW comes from migration attendance_review.
+    expect(enums).toEqual([{ labels: ['WORKED_ON_LEAVE', 'WORKED_ON_HOLIDAY', 'WORKED_ON_WEEKOFF', 'PUNCH_REJECTED_ON_REVIEW'] }]);
 
     const constraints = await owner.$queryRaw<{ name: string; onDelete: string | null }[]>`
       SELECT conname AS "name", NULLIF(confdeltype::text, ' ') AS "onDelete" FROM pg_constraint
@@ -648,6 +655,8 @@ describe('Migrations on a fresh database', () => {
       { name: 'regularization_requests_decision_check', onDelete: null },
       { name: 'regularization_requests_not_self_reviewed_check', onDelete: null },
       { name: 'regularization_requests_reason_check', onDelete: null },
+      // Added by regularization_supersession.
+      { name: 'regularization_requests_superseded_check', onDelete: null },
       { name: 'regularization_requests_times_check', onDelete: null },
     ]);
 
@@ -787,6 +796,200 @@ describe('Migrations on a fresh database', () => {
         ),
       ).rejects.toThrow(/row-level security/);
       await runInTenant(app, tenantId, (tx) => tx.attendanceRecomputeRequest.delete({ where: { id: mine.id } }));
+    } finally {
+      await app.$disconnect();
+    }
+  });
+
+  it('adds append-only punch reviews and view events with forced RLS (migration attendance_review)', async () => {
+    const tables = await owner.$queryRaw<{ table: string; enabled: boolean; forced: boolean; policies: number }[]>`
+      SELECT c.relname AS "table", c.relrowsecurity AS "enabled", c.relforcerowsecurity AS "forced",
+             (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation') AS "policies"
+      FROM pg_class c WHERE c.relname IN ('punch_reviews', 'attendance_view_events') AND c.relkind = 'r'
+      ORDER BY c.relname`;
+    expect(tables).toEqual([
+      { table: 'attendance_view_events', enabled: true, forced: true, policies: 1 },
+      { table: 'punch_reviews', enabled: true, forced: true, policies: 1 },
+    ]);
+
+    const constraints = await owner.$queryRaw<{ name: string; onDelete: string | null }[]>`
+      SELECT conname AS "name", CASE WHEN contype = 'f' THEN confdeltype::text END AS "onDelete"
+      FROM pg_constraint
+      WHERE conrelid IN ('punch_reviews'::regclass, 'attendance_view_events'::regclass) AND contype IN ('c', 'f')
+      ORDER BY conname`;
+    expect(constraints).toEqual([
+      { name: 'attendance_view_events_tenantId_fkey', onDelete: 'r' },
+      { name: 'attendance_view_events_viewerId_fkey', onDelete: 'r' },
+      { name: 'punch_reviews_comment_check', onDelete: null },
+      { name: 'punch_reviews_not_self_reviewed_check', onDelete: null },
+      { name: 'punch_reviews_punchId_userId_fkey', onDelete: 'r' },
+      { name: 'punch_reviews_reviewerId_fkey', onDelete: 'r' },
+      { name: 'punch_reviews_tenantId_fkey', onDelete: 'r' },
+      { name: 'punch_reviews_userId_fkey', onDelete: 'r' },
+    ]);
+
+    const [flag] = await owner.$queryRaw<{ last: string }[]>`
+      SELECT e.enumlabel AS "last" FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
+      WHERE t.typname = 'AttendanceReviewFlag' ORDER BY e.enumsortorder DESC LIMIT 1`;
+    expect(flag).toEqual({ last: 'PUNCH_REJECTED_ON_REVIEW' });
+
+    const indexes = await owner.$queryRaw<{ name: string; definition: string }[]>`
+      SELECT c.relname AS "name", pg_get_indexdef(i.indexrelid) AS "definition"
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE c.relname IN ('punch_reviews_punchId_key', 'punches_id_userId_key', 'punches_flagged_serverTime_idx')
+      ORDER BY c.relname`;
+    expect(indexes).toEqual([
+      { name: 'punch_reviews_punchId_key', definition: 'CREATE UNIQUE INDEX "punch_reviews_punchId_key" ON public.punch_reviews USING btree ("punchId")' },
+      {
+        name: 'punches_flagged_serverTime_idx',
+        definition: `CREATE INDEX "punches_flagged_serverTime_idx" ON public.punches USING btree ("tenantId", "serverTime") WHERE (status = 'FLAGGED'::"PunchStatus")`,
+      },
+      { name: 'punches_id_userId_key', definition: 'CREATE UNIQUE INDEX "punches_id_userId_key" ON public.punches USING btree (id, "userId")' },
+    ]);
+
+    const enums = await owner.$queryRaw<{ type: string; labels: string[] }[]>`
+      SELECT t.typname AS "type", array_agg(e.enumlabel ORDER BY e.enumsortorder)::text[] AS "labels"
+      FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid WHERE t.typname IN ('PunchReviewDecision', 'AttendanceViewKind')
+      GROUP BY t.typname ORDER BY t.typname`;
+    expect(enums).toEqual([
+      { type: 'AttendanceViewKind', labels: ['SELFIE', 'MAP'] },
+      { type: 'PunchReviewDecision', labels: ['ACKNOWLEDGED', 'REJECTED'] },
+    ]);
+  });
+
+  it("rejects invalid reviews; app_user cannot change or delete reviews or view events and works its own tenant only", async () => {
+    const { tenant, user, punch } = await seedTenantWithPunch(owner);
+    const other = await seedTenantWithPunch(owner);
+    const tenantId = tenant.id;
+    const inTenant = <T>(fn: (tx: TenantTransaction) => Promise<T>) => runInTenant(owner, tenantId, fn);
+    const reviewer = await inTenant((tx) => tx.user.create({ data: { tenantId, email: `reviewer-${randomUUID().slice(0, 8)}@example.test`, name: 'Test reviewer' } }));
+    const secondPunch = await inTenant((tx) =>
+      tx.punch.create({
+        data: { tenantId, userId: user.id, type: 'OUT', lat: '18.520400', lng: '73.856700', withinGeofence: true, status: 'FLAGGED', flags: ['LOW_ACCURACY'], source: 'WEB' },
+      }),
+    );
+    const valid = { tenantId, punchId: punch.id, userId: user.id, reviewerId: reviewer.id, decision: 'ACKNOWLEDGED' as const, comment: 'Checked the gate log' };
+    const review = (data: Record<string, unknown>) => inTenant((tx) => tx.punchReview.create({ data: { ...valid, ...data } }));
+
+    await expect(review({ comment: 'no' })).rejects.toThrow(/punch_reviews_comment_check/);
+    await expect(review({ comment: '   ok   ' })).rejects.toThrow(/punch_reviews_comment_check/);
+    await expect(review({ comment: 'x'.repeat(501) })).rejects.toThrow(/punch_reviews_comment_check/);
+    await expect(review({ reviewerId: user.id })).rejects.toThrow(/punch_reviews_not_self_reviewed_check/);
+    // The review's userId must be the punch's owner.
+    await expect(review({ userId: reviewer.id, reviewerId: user.id })).rejects.toThrow(/punch_reviews_punchId_userId_fkey|Foreign key constraint/);
+    const saved = await review({});
+    await expect(review({ decision: 'REJECTED' })).rejects.toThrow(/punch_reviews_punchId_key|Unique constraint/);
+
+    const app = appClient({ poolSize: 1 });
+    try {
+      const second = await runInTenant(app, tenantId, (tx) => tx.punchReview.create({ data: { ...valid, punchId: secondPunch.id, decision: 'REJECTED' } }));
+      await expect(runInTenant(app, tenantId, (tx) => tx.punchReview.update({ where: { id: saved.id }, data: { decision: 'REJECTED' } }))).rejects.toThrow(/permission denied/);
+      await expect(runInTenant(app, tenantId, (tx) => tx.punchReview.delete({ where: { id: second.id } }))).rejects.toThrow(/permission denied/);
+      const view = await runInTenant(app, tenantId, (tx) => tx.attendanceViewEvent.create({ data: { tenantId, viewerId: reviewer.id, kind: 'SELFIE', createdAt: new Date() } }));
+      await expect(runInTenant(app, tenantId, (tx) => tx.attendanceViewEvent.update({ where: { id: view.id }, data: { kind: 'MAP' } }))).rejects.toThrow(/permission denied/);
+      await expect(runInTenant(app, tenantId, (tx) => tx.attendanceViewEvent.delete({ where: { id: view.id } }))).rejects.toThrow(/permission denied/);
+
+      expect(await runInTenant(app, other.tenant.id, (tx) => tx.punchReview.findMany({ where: { id: saved.id } }))).toEqual([]);
+      expect(await runInTenant(app, other.tenant.id, (tx) => tx.attendanceViewEvent.findMany({ where: { id: view.id } }))).toEqual([]);
+      expect([await app.punchReview.count(), await app.attendanceViewEvent.count()]).toEqual([0, 0]);
+      await expect(
+        runInTenant(app, other.tenant.id, (tx) => tx.punchReview.create({ data: { ...valid, punchId: other.punch.id, userId: other.user.id } })),
+      ).rejects.toThrow(/row-level security/);
+      await expect(
+        runInTenant(app, other.tenant.id, (tx) => tx.attendanceViewEvent.create({ data: { tenantId, viewerId: reviewer.id, kind: 'MAP', createdAt: new Date() } })),
+      ).rejects.toThrow(/row-level security/);
+    } finally {
+      await app.$disconnect();
+    }
+  });
+
+  it('links a superseded approval to its replacement, one in force per date, with forced RLS (migration regularization_supersession)', async () => {
+    const columns = await owner.$queryRaw<{ type: string; nullable: string; default: string | null }[]>`
+      SELECT udt_name AS "type", is_nullable AS "nullable", column_default AS "default" FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'regularization_requests' AND column_name = 'supersededByRequestId'`;
+    expect(columns).toEqual([{ type: 'uuid', nullable: 'YES', default: null }]);
+
+    const constraints = await owner.$queryRaw<{ name: string; onDelete: string | null; references: string | null }[]>`
+      SELECT conname AS "name", CASE WHEN contype = 'f' THEN confdeltype::text END AS "onDelete", confrelid::regclass::text AS "references"
+      FROM pg_constraint WHERE conname IN ('regularization_requests_superseded_check', 'regularization_requests_supersededByRequestId_fkey')
+      ORDER BY conname`;
+    expect(constraints).toEqual([
+      { name: 'regularization_requests_supersededByRequestId_fkey', onDelete: 'r', references: 'regularization_requests' },
+      { name: 'regularization_requests_superseded_check', onDelete: null, references: '-' },
+    ]);
+
+    const indexes = await owner.$queryRaw<{ name: string; definition: string }[]>`
+      SELECT c.relname AS "name", pg_get_indexdef(i.indexrelid) AS "definition"
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE c.relname IN ('regularization_requests_one_in_force_key', 'regularization_requests_supersededByRequestId_key')
+      ORDER BY c.relname`;
+    expect(indexes).toEqual([
+      {
+        name: 'regularization_requests_one_in_force_key',
+        definition: `CREATE UNIQUE INDEX regularization_requests_one_in_force_key ON public.regularization_requests USING btree ("userId", "workDate") WHERE ((status = 'APPROVED'::"ApprovalStatus") AND ("supersededByRequestId" IS NULL))`,
+      },
+      {
+        name: 'regularization_requests_supersededByRequestId_key',
+        definition: 'CREATE UNIQUE INDEX "regularization_requests_supersededByRequestId_key" ON public.regularization_requests USING btree ("supersededByRequestId")',
+      },
+    ]);
+
+    // The backfill lifts FORCE and restores it.
+    const [table] = await owner.$queryRaw<{ enabled: boolean; forced: boolean; policies: number }[]>`
+      SELECT c.relrowsecurity AS "enabled", c.relforcerowsecurity AS "forced",
+             (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation') AS "policies"
+      FROM pg_class c WHERE c.oid = '"regularization_requests"'::regclass`;
+    expect(table).toEqual({ enabled: true, forced: true, policies: 1 });
+  });
+
+  it('rejects an invalid supersession and a second approval in force; app_user sets it in its own tenant only', async () => {
+    const { tenant, user } = await seedTenantWithPunch(owner);
+    const other = await seedTenantWithPunch(owner);
+    const tenantId = tenant.id;
+    const inTenant = <T>(fn: (tx: TenantTransaction) => Promise<T>) => runInTenant(owner, tenantId, fn);
+    const workDate = new Date('2030-06-03');
+    const request = (data: Record<string, unknown>) =>
+      inTenant((tx) =>
+        tx.regularizationRequest.create({
+          data: {
+            tenantId,
+            userId: user.id,
+            workDate,
+            correctionType: 'WRONG_TIMES',
+            proposedIn: new Date('2030-06-03T03:30:00Z'),
+            proposedOut: new Date('2030-06-03T12:30:00Z'),
+            reason: 'Fictional reason for the test',
+            ...data,
+          },
+        }),
+      );
+    const approved = { status: 'APPROVED', reviewedAt: new Date('2030-06-04T05:00:00Z') };
+    const first = await request(approved);
+    await expect(request(approved)).rejects.toThrow(/regularization_requests_one_in_force_key|Unique constraint/);
+    const pending = await request({});
+    const update = (id: string, data: Record<string, unknown>) => inTenant((tx) => tx.regularizationRequest.update({ where: { id }, data }));
+    await expect(update(first.id, { supersededByRequestId: first.id })).rejects.toThrow(/regularization_requests_superseded_check/);
+    await expect(update(pending.id, { supersededByRequestId: first.id })).rejects.toThrow(/regularization_requests_superseded_check/);
+    await expect(update(first.id, { supersededByRequestId: randomUUID() })).rejects.toThrow(/regularization_requests_supersededByRequestId_fkey|Foreign key constraint/);
+
+    // The approval order: supersede the one in force, then approve its replacement.
+    await update(first.id, { supersededByRequestId: pending.id });
+    await update(pending.id, approved);
+    const third = await request({ workDate: new Date('2030-06-05'), ...approved });
+    // A request replaces at most one other.
+    await expect(update(third.id, { supersededByRequestId: pending.id })).rejects.toThrow(/regularization_requests_supersededByRequestId_key|Unique constraint/);
+    // A superseded request stays APPROVED, and the request that replaced it cannot be deleted.
+    await expect(update(first.id, { status: 'CANCELLED', reviewedAt: null })).rejects.toThrow(/regularization_requests_superseded_check/);
+    await expect(inTenant((tx) => tx.regularizationRequest.delete({ where: { id: pending.id } }))).rejects.toThrow(/regularization_requests_supersededByRequestId_fkey|Foreign key constraint/);
+
+    const app = appClient({ poolSize: 1 });
+    try {
+      await runInTenant(app, tenantId, (tx) => tx.regularizationRequest.update({ where: { id: third.id }, data: { supersededByRequestId: first.id } }));
+      await expect(runInTenant(app, tenantId, (tx) => tx.regularizationRequest.delete({ where: { id: third.id } }))).rejects.toThrow(/permission denied/);
+      expect(await runInTenant(app, other.tenant.id, (tx) => tx.regularizationRequest.findMany({ where: { id: first.id } }))).toEqual([]);
+      const { count } = await runInTenant(app, other.tenant.id, (tx) => tx.regularizationRequest.updateMany({ where: { id: pending.id }, data: { supersededByRequestId: null } }));
+      expect(count).toBe(0);
+      expect(await app.regularizationRequest.count({ where: { id: first.id } })).toBe(0);
     } finally {
       await app.$disconnect();
     }

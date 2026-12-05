@@ -15,6 +15,7 @@ const REQUEST_SELECT = {
   reviewerId: true,
   reviewedAt: true,
   reviewNote: true,
+  supersededByRequestId: true,
   createdAt: true,
   updatedAt: true,
 } satisfies Prisma.RegularizationRequestSelect;
@@ -69,6 +70,38 @@ export class RegularizationRepository {
 
   async hasOpen(tx: TenantTransaction, userId: string, workDate: string): Promise<boolean> {
     return (await tx.regularizationRequest.findFirst({ where: { userId, workDate: toDateColumn(workDate), status: 'PENDING' }, select: { id: true } })) !== null;
+  }
+
+  /** The approved request in force for the date (not superseded), if any. */
+  async inForce(tx: TenantTransaction, userId: string, workDate: string): Promise<string | null> {
+    const row = await tx.regularizationRequest.findFirst({
+      where: { userId, workDate: toDateColumn(workDate), status: 'APPROVED', supersededByRequestId: null },
+      select: { id: true },
+    });
+    return row?.id ?? null;
+  }
+
+  /** As inForce, locked FOR UPDATE until the transaction ends, so only one approval can supersede it. */
+  async lockInForce(tx: TenantTransaction, userId: string, workDate: string): Promise<string | null> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text AS id FROM regularization_requests
+      WHERE "userId" = ${userId}::uuid AND "workDate" = ${workDate}::date AND status = 'APPROVED' AND "supersededByRequestId" IS NULL
+      FOR UPDATE`;
+    return rows[0]?.id ?? null;
+  }
+
+  /** Approved requests for the date, superseded ones included. */
+  countApproved(tx: TenantTransaction, userId: string, workDate: string): Promise<number> {
+    return tx.regularizationRequest.count({ where: { userId, workDate: toDateColumn(workDate), status: 'APPROVED' } });
+  }
+
+  /** Marks an approved request as replaced by `laterId`. Returns false if it is no longer in force. */
+  async supersede(tx: TenantTransaction, earlierId: string, laterId: string): Promise<boolean> {
+    const { count } = await tx.regularizationRequest.updateMany({
+      where: { id: earlierId, status: 'APPROVED', supersededByRequestId: null },
+      data: { supersededByRequestId: laterId },
+    });
+    return count === 1;
   }
 
   create(tx: TenantTransaction, data: NewRegularizationRequest): Promise<RegularizationRecord> {

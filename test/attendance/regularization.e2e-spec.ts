@@ -589,6 +589,165 @@ describe('Regularization requests', { timeout: 20_000 }, () => {
     });
   });
 
+  describe('a date that already has an approved correction', () => {
+    const requestRow = (id: string) => runInTenant(owner, tenant.id, (tx) => tx.regularizationRequest.findUniqueOrThrow({ where: { id } }));
+    const regularizationPunchesOf = async (userId: string) =>
+      (await punchesOf(userId)).filter((p) => p.source === 'REGULARIZATION').map((p) => [p.regularizationRequestId, p.type, p.occurredAt.toISOString()]);
+    /** A first correction (09:00 to 18:00), approved, and a second WRONG_TIMES request (10:00 to 18:00) for the same date. */
+    async function correctedTwice(e: { id: string; cookie: string }, date: string) {
+      const first = await requestFor(e.cookie, body(date));
+      await decide(admin, first.id, 'approve').expect(200);
+      t.clock.advance(1000);
+      const second = await requestFor(e.cookie, body(date, { correctionType: 'WRONG_TIMES', proposedIn: at(date, 600) }));
+      return { first, second };
+    }
+
+    it('allows only WRONG_TIMES, inside the window; approving it supersedes the first, keeps its punches, and the day follows the second', async () => {
+      const manager = await person({ role: 'MANAGER', scope: 'REPORTS' });
+      const e = await person({ managerId: manager.id });
+      const date = daysAgo(2);
+      const first = await requestFor(e.cookie, body(date));
+      await decide(admin, first.id, 'approve').expect(200);
+      expect(await dayOf(e.id, date)).toMatchObject({ status: 'PRESENT', firstIn: new Date(at(date, 540)), workedMinutes: 480 });
+
+      for (const correctionType of ['MISSED_BOTH', 'MISSED_IN', 'MISSED_OUT']) {
+        const refused = problemOf(await create(e.cookie, body(date, { correctionType })).expect(422));
+        expect(refused).toMatchObject({ correctionType, regularized: true });
+        expect(refused.type).toMatch(/correction-type-mismatch$/);
+      }
+      expect(problemOf(await create(e.cookie, body(daysAgo(8), { correctionType: 'WRONG_TIMES' })).expect(422)).type).toMatch(/regularization-window-closed$/);
+
+      t.clock.advance(1000);
+      const second = await requestFor(e.cookie, body(date, { correctionType: 'WRONG_TIMES', proposedIn: at(date, 600) }));
+      const [item] = (await pending(manager.cookie)).filter((p) => p.id === second.id);
+      expect(item).toMatchObject({ supersedesRequestId: first.id, supersededByRequestId: null, day: { status: 'REGULARIZATION_PENDING' } });
+
+      const approved = bodyOf<{ request: RequestBody & { supersededByRequestId: string | null }; day: DayBody }>(await decide(manager.cookie, second.id, 'approve').expect(200));
+      expect(approved.request).toMatchObject({ status: 'APPROVED', supersededByRequestId: null });
+      expect(approved.day).toMatchObject({ status: 'PRESENT', firstIn: at(date, 600), workedMinutes: 420 });
+      expect(await dayOf(e.id, date)).toMatchObject({ status: 'PRESENT', firstIn: new Date(at(date, 600)), workedMinutes: 420, punchCount: 4 });
+      expect(await requestRow(first.id)).toMatchObject({ status: 'APPROVED', supersededByRequestId: second.id });
+      const kept = await regularizationPunchesOf(e.id);
+      expect(kept).toHaveLength(4);
+      expect(kept).toEqual(
+        expect.arrayContaining([
+          [first.id, 'IN', at(date, 540)],
+          [second.id, 'IN', at(date, 600)],
+          [first.id, 'OUT', at(date, 1080)],
+          [second.id, 'OUT', at(date, 1080)],
+        ]),
+      );
+      const mine = bodyOf<{ items: (RequestBody & { supersededByRequestId: string | null })[] }>(await apiGet(t.server, `${BASE}/mine`).set('Cookie', e.cookie).expect(200)).items;
+      expect(mine.find((r) => r.id === first.id)?.supersededByRequestId).toBe(second.id);
+
+      // A recompute from stored state gives the same day; the stale sweep has nothing to do.
+      await recompute(e.id, date);
+      expect(await dayOf(e.id, date)).toMatchObject({ firstIn: new Date(at(date, 600)), workedMinutes: 420 });
+      const stale = await runInTenant(owner, tenant.id, (tx) => t.app.get(PunchRepository).staleDays(tx, today()));
+      expect(stale.filter((day) => day.userId === e.id)).toEqual([]);
+
+      const [superseded] = (await auditActions(owner, tenant.id, first.id)).filter((row) => row.action === 'regularization_request.superseded');
+      expect(superseded).toMatchObject({ actorId: manager.id, before: { id: first.id, supersededByRequestId: null }, after: { id: first.id, supersededByRequestId: second.id } });
+      expect(Object.keys({ ...(superseded.before as object), ...(superseded.after as object) }).sort()).toEqual(['id', 'supersededByRequestId']);
+      expect((await auditActions(owner, tenant.id, second.id)).map((row) => row.action)).toEqual(['regularization_request.created', 'regularization_request.approved']);
+    });
+
+    it('leaves the first in force when the second is rejected or cancelled', async () => {
+      const e = await person();
+      const date = daysAgo(2);
+      const { first, second } = await correctedTwice(e, date);
+      expect(await dayOf(e.id, date)).toMatchObject({ status: 'REGULARIZATION_PENDING' });
+      expect(bodyOf<{ day: DayBody }>(await reject(admin, second.id).expect(200)).day).toMatchObject({ status: 'PRESENT', firstIn: at(date, 540), workedMinutes: 480 });
+      expect(await requestRow(first.id)).toMatchObject({ supersededByRequestId: null });
+
+      t.clock.advance(1000);
+      const third = await requestFor(e.cookie, body(date, { correctionType: 'WRONG_TIMES', proposedIn: at(date, 630) }));
+      expect(bodyOf<{ day: DayBody }>(await decide(e.cookie, third.id, 'cancel').expect(200)).day).toMatchObject({ status: 'PRESENT', firstIn: at(date, 540), workedMinutes: 480 });
+      expect(await requestRow(first.id)).toMatchObject({ supersededByRequestId: null });
+      expect((await regularizationPunchesOf(e.id)).map(([requestId]) => requestId)).toEqual([first.id, first.id]);
+      expect((await auditActions(owner, tenant.id, first.id)).map((row) => row.action)).toEqual(['regularization_request.created', 'regularization_request.approved']);
+    });
+
+    it('allows at most 3 approved corrections per date, checked on create and again on approval', async () => {
+      const e = await person();
+      const date = daysAgo(2);
+      const { first, second } = await correctedTwice(e, date);
+      await decide(admin, second.id, 'approve').expect(200);
+      t.clock.advance(1000);
+      const third = await requestFor(e.cookie, body(date, { correctionType: 'WRONG_TIMES', proposedIn: at(date, 630) }));
+      await decide(admin, third.id, 'approve').expect(200);
+      const refused = problemOf(await create(e.cookie, body(date, { correctionType: 'WRONG_TIMES', proposedIn: at(date, 660) })).expect(409));
+      expect(refused).toMatchObject({ limit: 3 });
+      expect(refused.type).toMatch(/date-correction-limit$/);
+      expect([await requestRow(first.id), await requestRow(second.id), await requestRow(third.id)].map((r) => r.supersededByRequestId)).toEqual([second.id, third.id, null]);
+      await create(e.cookie, body(daysAgo(3))).expect(201);
+
+      // The approval check: the date reaches 3 approved corrections while a request is open (only a data correction can do this).
+      const f = await person();
+      const { first: fFirst, second: fSecond } = await correctedTwice(f, date);
+      let supersededBy = fFirst.id;
+      for (let n = 0; n < 2; n += 1) {
+        const extra = await runInTenant(owner, tenant.id, (tx) =>
+          tx.regularizationRequest.create({
+            data: {
+              tenantId: tenant.id,
+              userId: f.id,
+              workDate: new Date(`${date}T00:00:00Z`),
+              correctionType: 'MISSED_BOTH',
+              proposedIn: zonedInstant(date, 540, TZ),
+              proposedOut: zonedInstant(date, 1080, TZ),
+              reason: REASON,
+              status: 'APPROVED',
+              reviewerId: e.id,
+              reviewedAt: new Date(t.clock.now().getTime() - 3600_000),
+              supersededByRequestId: supersededBy,
+            },
+          }),
+        );
+        supersededBy = extra.id;
+      }
+      expect(problemOf(await decide(admin, fSecond.id, 'approve').expect(409)).type).toMatch(/date-correction-limit$/);
+      expect(await requestRow(fSecond.id)).toMatchObject({ status: 'PENDING' });
+      expect(await requestRow(fFirst.id)).toMatchObject({ supersededByRequestId: null });
+      await reject(admin, fSecond.id).expect(200);
+    });
+
+    it('lets one of two concurrent approvals win; the first is superseded once', async () => {
+      const manager = await person({ role: 'MANAGER', scope: 'REPORTS' });
+      const e = await person({ managerId: manager.id });
+      const date = daysAgo(2);
+      const { first, second } = await correctedTwice(e, date);
+      const both = await Promise.all([decide(manager.cookie, second.id, 'approve'), decide(admin, second.id, 'approve')]);
+      expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(problemOf(both.find((r) => r.status === 409)!).type).toMatch(/regularization-request-closed$/);
+      expect(await requestRow(first.id)).toMatchObject({ supersededByRequestId: second.id });
+      const inForce = await runInTenant(owner, tenant.id, (tx) =>
+        tx.regularizationRequest.findMany({ where: { userId: e.id, status: 'APPROVED', supersededByRequestId: null }, select: { id: true } }),
+      );
+      expect(inForce).toEqual([{ id: second.id }]);
+      expect((await auditActions(owner, tenant.id, first.id)).filter((row) => row.action === 'regularization_request.superseded')).toHaveLength(1);
+      expect((await regularizationPunchesOf(e.id)).filter(([requestId]) => requestId === second.id)).toHaveLength(2);
+    });
+
+    it('still blocks self-approval and re-checks eligibility; a refused approval supersedes nothing', async () => {
+      const self = await person({ role: 'TENANT_ADMIN' });
+      const date = daysAgo(2);
+      const { first, second } = await correctedTwice(self, date);
+      expect(problemOf(await decide(self.cookie, second.id, 'approve').expect(403)).type).toMatch(/self-approval-forbidden$/);
+      expect(await requestRow(first.id)).toMatchObject({ supersededByRequestId: null });
+
+      advanceToLocalMinute(20 * 60);
+      const e = await person();
+      const forToday = await correctedTwice(e, today());
+      await apiPost(t.server, `/users/${e.id}/deactivate`).set('Cookie', admin).send({}).expect(200);
+      expect(problemOf(await decide(admin, forToday.second.id, 'approve').expect(409))).toMatchObject({ reason: 'not-active-on-date' });
+      expect(await requestRow(forToday.first.id)).toMatchObject({ supersededByRequestId: null });
+      expect(await requestRow(forToday.second.id)).toMatchObject({ status: 'PENDING' });
+      expect((await regularizationPunchesOf(e.id)).map(([requestId]) => requestId)).toEqual([forToday.first.id, forToday.first.id]);
+      await decide(admin, second.id, 'approve').expect(200);
+    });
+  });
+
   describe('who decides', () => {
     it.each([
       ['TENANT_ADMIN', 'TENANT'],

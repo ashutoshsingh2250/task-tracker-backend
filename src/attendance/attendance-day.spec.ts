@@ -37,6 +37,7 @@ const day = (overrides: Partial<DayInput>): DayInput => ({
   closed: true,
   active: true,
   regularizationPending: false,
+  rejectedOnReview: false,
   ...overrides,
 });
 const punch = (type: 'IN' | 'OUT', time: string, date = '2026-12-07') => ({ type, occurredAt: ist(date, time) });
@@ -160,6 +161,37 @@ describe('computeAttendanceDay', () => {
     const result = computeAttendanceDay(day({ punches: [punch('IN', '09:00'), punch('OUT', '13:00'), punch('IN', '14:00'), punch('OUT', '18:00')] }));
     expect(result).toMatchObject({ breakMinutes: 60, workedMinutes: 480 });
   });
+
+  it('pairs a night-shift check-out after local midnight with the check-in on the previous calendar date, in any input order', () => {
+    const result = computeAttendanceDay(day({ shift: NIGHT_SHIFT, punches: [punch('OUT', '06:00', '2026-12-08'), punch('IN', '22:00')] }));
+    expect(result).toMatchObject({ status: 'PRESENT', firstIn: ist('2026-12-07', '22:00'), lastOut: ist('2026-12-08', '06:00'), workedMinutes: 450, reviewFlags: [] });
+  });
+
+  it('is INCOMPLETE, and recorded, for a check-out with no check-in (its check-in was rejected on review)', () => {
+    for (const closed of [false, true]) {
+      expect(computeAttendanceDay(day({ closed, punches: [punch('OUT', '18:00')], rejectedOnReview: true }))).toEqual({
+        status: 'INCOMPLETE',
+        record: true,
+        reviewFlags: ['PUNCH_REJECTED_ON_REVIEW'],
+        firstIn: null,
+        lastOut: null,
+        workedMinutes: 0,
+        lateMinutes: 0,
+        earlyOutMinutes: 0,
+        overtimeMinutes: 0,
+        breakMinutes: 0,
+      });
+    }
+  });
+
+  it('flags a day with a punch rejected on review, with or without punches left, after any worked-on flags', () => {
+    expect(computeAttendanceDay(day({ punches: [], rejectedOnReview: true }))).toMatchObject({ status: 'ABSENT', reviewFlags: ['PUNCH_REJECTED_ON_REVIEW'] });
+    expect(computeAttendanceDay(day({ punches: [punch('IN', '09:00'), punch('OUT', '18:00')], holiday: true, rejectedOnReview: true })).reviewFlags).toEqual([
+      'WORKED_ON_HOLIDAY',
+      'PUNCH_REJECTED_ON_REVIEW',
+    ]);
+    expect(computeAttendanceDay(day({ punches: [punch('IN', '09:00'), punch('OUT', '18:00')], rejectedOnReview: false })).reviewFlags).toEqual([]);
+  });
 });
 
 describe('status precedence', () => {
@@ -262,12 +294,20 @@ describe('status precedence', () => {
 
 describe('effectiveDayPunches', () => {
   const at = (iso: string) => new Date(iso);
-  const device = (type: 'IN' | 'OUT', time: string) => ({ type, occurredAt: ist('2026-12-07', time), source: 'WEB', regularizationRequestId: null, createdAt: ist('2026-12-07', time) });
-  const regularized = (type: 'IN' | 'OUT', time: string, requestId: string, approvedAt: string) => ({
+  const device = (type: 'IN' | 'OUT', time: string) => ({
+    type,
+    occurredAt: ist('2026-12-07', time),
+    source: 'WEB',
+    regularizationRequestId: null,
+    superseded: false,
+    createdAt: ist('2026-12-07', time),
+  });
+  const regularized = (type: 'IN' | 'OUT', time: string, requestId: string, approvedAt: string, superseded = false) => ({
     type,
     occurredAt: ist('2026-12-07', time),
     source: 'REGULARIZATION',
     regularizationRequestId: requestId,
+    superseded,
     createdAt: at(approvedAt),
   });
 
@@ -281,6 +321,18 @@ describe('effectiveDayPunches', () => {
     const latest = [regularized('IN', '09:30', 'b', '2026-12-09T05:00:00Z'), regularized('OUT', '18:00', 'b', '2026-12-09T05:00:00Z')];
     expect(effectiveDayPunches([device('IN', '09:45'), ...first, device('OUT', '12:00')])).toEqual(first);
     expect(effectiveDayPunches([...latest, device('IN', '09:45'), ...first])).toEqual(latest);
+  });
+
+  it('keeps only the request in force: a superseded request never counts, even if it was approved later', () => {
+    const inForce = [regularized('IN', '09:30', 'b', '2026-12-08T05:00:00Z'), regularized('OUT', '18:00', 'b', '2026-12-08T05:00:00Z')];
+    const superseded = [regularized('IN', '09:00', 'a', '2026-12-09T05:00:00Z', true), regularized('OUT', '17:00', 'a', '2026-12-09T05:00:00Z', true)];
+    expect(effectiveDayPunches([device('IN', '09:45'), ...superseded, ...inForce])).toEqual(inForce);
+  });
+
+  it('falls back to the device punches, never a superseded correction, when no request is in force', () => {
+    const devicePunches = [device('IN', '09:45'), device('OUT', '18:15')];
+    const punches = [devicePunches[0], regularized('IN', '09:00', 'a', '2026-12-09T05:00:00Z', true), devicePunches[1]];
+    expect(effectiveDayPunches(punches)).toEqual(devicePunches);
   });
 
   it('computes the day from the approved times', () => {

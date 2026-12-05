@@ -7,7 +7,7 @@ import type { App } from 'supertest/types.js';
 import { expect, inject } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
 import { type DrainJob, RecomputeDispatcher, type RecomputeJob } from '../../src/attendance/attendance-day.service.js';
-import { SelfieStorage, type StoredObject } from '../../src/attendance/selfie-storage.js';
+import { SELFIE_VIEW_TTL_SECONDS, SelfieStorage, type StoredObject } from '../../src/attendance/selfie-storage.js';
 import { AuthRepository } from '../../src/auth/auth.repository.js';
 import { KeyedHasher } from '../../src/auth/keyed-hash.js';
 import type { SecurityNoticeMessage } from '../../src/auth/notice/security-notice-messages.js';
@@ -177,6 +177,10 @@ export class MemorySelfieStorage extends SelfieStorage {
 
   presignUpload(key: string): Promise<string> {
     return Promise.resolve(`https://storage.example.test/selfies?key=${encodeURIComponent(key)}&signature=test`);
+  }
+
+  presignView(key: string): Promise<string> {
+    return Promise.resolve(`https://storage.example.test/selfies?key=${encodeURIComponent(key)}&expires=${SELFIE_VIEW_TTL_SECONDS}&signature=test`);
   }
 
   head(key: string): Promise<StoredObject | null> {

@@ -29,18 +29,21 @@ export interface DayPunch {
 export interface StoredDayPunch extends DayPunch {
   source: string;
   regularizationRequestId: string | null;
+  /** A regularization punch whose request a later approved request replaced. */
+  superseded: boolean;
   createdAt: Date;
 }
 
 /**
- * The punches a day is computed from. With approved regularizations on the date, only the punches of the
- * latest one (by when it was approved, that is when its punches were created) count; the device punches it
- * corrects are kept but superseded. Without, all counted punches.
+ * The punches a day is computed from. With an approved regularization in force on the date (not superseded
+ * by a later one), only its punches count; the device punches and earlier corrections are kept but no longer
+ * count. Without, all counted device punches. Normally one request is in force; if there were more, the
+ * latest by approval (when its punches were created) wins.
  */
 export function effectiveDayPunches<T extends StoredDayPunch>(punches: readonly T[]): T[] {
-  const regularizations = punches.filter((punch) => punch.regularizationRequestId !== null);
+  const regularizations = punches.filter((punch) => punch.regularizationRequestId !== null && !punch.superseded);
   if (regularizations.length === 0) {
-    return [...punches];
+    return punches.filter((punch) => punch.regularizationRequestId === null);
   }
   const latest = regularizations.reduce((a, b) =>
     b.createdAt.getTime() > a.createdAt.getTime() || (b.createdAt.getTime() === a.createdAt.getTime() && b.regularizationRequestId! > a.regularizationRequestId!) ? b : a,
@@ -48,7 +51,7 @@ export function effectiveDayPunches<T extends StoredDayPunch>(punches: readonly 
   return regularizations.filter((punch) => punch.regularizationRequestId === latest.regularizationRequestId);
 }
 
-export type AttendanceReviewFlagValue = 'WORKED_ON_LEAVE' | 'WORKED_ON_HOLIDAY' | 'WORKED_ON_WEEKOFF';
+export type AttendanceReviewFlagValue = 'WORKED_ON_LEAVE' | 'WORKED_ON_HOLIDAY' | 'WORKED_ON_WEEKOFF' | 'PUNCH_REJECTED_ON_REVIEW';
 
 export interface DayInput {
   workDate: string;
@@ -66,6 +69,8 @@ export interface DayInput {
   active: boolean;
   /** The user has an open (PENDING) regularization request for the date. */
   regularizationPending: boolean;
+  /** A reviewer rejected one of the device punches the day is computed from (none while a correction is in force). */
+  rejectedOnReview: boolean;
 }
 
 export interface DayResult {
@@ -180,7 +185,8 @@ export function fullDayLeaveCovers(leave: ApprovedLeave, date: string): boolean 
  * Pairs each check-in with the next check-out. Worked time is the paired time less whatever part of the
  * shift's break was not taken as a punched-out gap. Late counts from the shift start once past the grace
  * period; early out counts only when the day is closed. Overtime is worked time beyond the shift's net
- * length plus its threshold.
+ * length plus its threshold. A day whose check-outs have no check-in (its check-in was rejected on review)
+ * is INCOMPLETE, like an open one.
  */
 export function computeAttendanceDay(input: DayInput): DayResult {
   const punches = [...input.punches].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
@@ -224,11 +230,12 @@ export function computeAttendanceDay(input: DayInput): DayResult {
     overtimeMinutes = Math.max(0, workedMinutes - window.netMinutes - shift.overtimeThresholdMinutes);
   }
 
-  const { status, record } = dayStatus(input, { hasPunches: firstIn !== null, open, workedMinutes, netMinutes });
+  const hasPunches = punches.length > 0;
+  const { status, record } = dayStatus(input, { hasPunches, open: open || firstIn === null, workedMinutes, netMinutes });
   return {
     status,
     record,
-    reviewFlags: firstIn ? reviewFlags(input) : [],
+    reviewFlags: reviewFlags(input, hasPunches),
     firstIn,
     lastOut,
     workedMinutes,
@@ -266,16 +273,19 @@ function dayStatus(
 
 const weekOff = (input: DayInput) => input.shift?.weeklyOff.includes(weekdayOf(input.workDate)) ?? false;
 
-function reviewFlags(input: DayInput): AttendanceReviewFlagValue[] {
+function reviewFlags(input: DayInput, hasPunches: boolean): AttendanceReviewFlagValue[] {
   const flags: AttendanceReviewFlagValue[] = [];
-  if (input.onLeave) {
+  if (hasPunches && input.onLeave) {
     flags.push('WORKED_ON_LEAVE');
   }
-  if (input.holiday) {
+  if (hasPunches && input.holiday) {
     flags.push('WORKED_ON_HOLIDAY');
   }
-  if (weekOff(input)) {
+  if (hasPunches && weekOff(input)) {
     flags.push('WORKED_ON_WEEKOFF');
+  }
+  if (input.rejectedOnReview) {
+    flags.push('PUNCH_REJECTED_ON_REVIEW');
   }
   return flags;
 }

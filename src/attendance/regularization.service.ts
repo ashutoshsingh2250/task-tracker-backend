@@ -15,6 +15,7 @@ import { fromDateColumn } from './attendance-rules.js';
 import {
   CorrectionTypeMismatchError,
   DailyRequestLimitError,
+  DateCorrectionLimitError,
   NoShiftAssignmentError,
   NotActiveOnDateError,
   RegularizationDateInFutureError,
@@ -30,6 +31,7 @@ import { type DayRecord, type PunchRecord, PunchRepository, type ReviewPunch } f
 import {
   type CorrectionTypeValue,
   correctionTypeFits,
+  MAX_APPROVED_PER_DATE,
   MAX_OPEN_REQUESTS,
   MAX_REQUESTS_PER_DAY,
   proposedTimesProblem,
@@ -58,6 +60,8 @@ export interface RegularizationView {
   reviewerId: string | null;
   reviewedAt: string | null;
   reviewComment: string | null;
+  /** Set on an approved request once a later approved request for the date replaced it. */
+  supersededByRequestId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -92,6 +96,8 @@ export interface ReviewPunchView {
 
 export interface PendingRegularizationView extends RegularizationView {
   requester: { id: string; name: string; employeeCode: string | null };
+  /** The approved request for the date that approving this one would replace, or null. */
+  supersedesRequestId: string | null;
   punches: ReviewPunchView[];
   day: StoredDayView | null;
 }
@@ -132,6 +138,9 @@ export class RegularizationService {
         }
         if ((await this.repo.countOpen(tx, ctx.userId)) >= MAX_OPEN_REQUESTS) {
           throw new TooManyOpenRequestsError(MAX_OPEN_REQUESTS);
+        }
+        if ((await this.repo.countApproved(tx, ctx.userId, input.workDate)) >= MAX_APPROVED_PER_DATE) {
+          throw new DateCorrectionLimitError(MAX_APPROVED_PER_DATE);
         }
         await this.checkDailyLimit(tx, ctx.userId, timezone);
         const created = await this.repo.create(tx, {
@@ -202,7 +211,8 @@ export class RegularizationService {
   /**
    * One decision per request: the row lock and the conditional update let the first approve or reject win,
    * and every later one gets 409. Either way the day is recomputed in the same transaction; approval also
-   * adds the punches, and re-finalizes a finalized day.
+   * adds the punches, supersedes the date's earlier approved request, and re-finalizes a finalized day.
+   * Lock order: this request, the date's request in force, the requester's user row, the day.
    */
   private async decide(ctx: AuthContext, access: Access, requestId: string, decision: Decision, comment: string | null, meta: RequestMeta): Promise<DecisionResult> {
     const outcome = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
@@ -214,13 +224,32 @@ export class RegularizationService {
       if (current.userId === ctx.userId) {
         throw new SelfApprovalError();
       }
+      let replaces: string | null = null;
       if (decision === 'APPROVED' && current.status === 'PENDING') {
+        const workDate = fromDateColumn(current.workDate);
+        replaces = await this.repo.lockInForce(tx, current.userId, workDate);
+        if ((await this.repo.countApproved(tx, current.userId, workDate)) >= MAX_APPROVED_PER_DATE) {
+          throw new DateCorrectionLimitError(MAX_APPROVED_PER_DATE);
+        }
         await this.checkStillEligible(tx, ctx.tenantId, current);
+        // Before this request becomes APPROVED: at most one approved request per date is in force.
+        if (replaces && !(await this.repo.supersede(tx, replaces, current.id))) {
+          throw new RegularizationRequestClosedError(current.status);
+        }
       }
       const decided = await this.closePending(tx, current, { status: decision, reviewerId: ctx.userId, reviewedAt: this.clock.now(), reviewNote: comment });
       await this.audit(tx, ctx, meta, decision === 'APPROVED' ? 'regularization_request.approved' : 'regularization_request.rejected', current, decided);
       if (decision === 'REJECTED') {
         return { request: decided, day: await this.recomputeDay(tx, ctx.tenantId, decided) };
+      }
+      if (replaces) {
+        await auditAttendanceChange(tx, ctx, meta, {
+          action: 'regularization_request.superseded',
+          entityType: 'RegularizationRequest',
+          entityId: replaces,
+          before: { id: replaces, supersededByRequestId: null },
+          after: { id: replaces, supersededByRequestId: decided.id },
+        });
       }
       await this.insertPunches(tx, ctx, meta, decided);
       return { request: decided, day: await this.days.applyRegularization(tx, ctx.tenantId, decided.userId, fromDateColumn(decided.workDate), decided.id) };
@@ -272,6 +301,9 @@ export class RegularizationService {
     const problem = proposedTimesProblem(new Date(input.proposedIn), new Date(input.proposedOut), now, range);
     if (problem) {
       throw new RegularizationTimesInvalidError(problem);
+    }
+    if (input.correctionType !== 'WRONG_TIMES' && (await this.repo.inForce(tx, ctx.userId, input.workDate))) {
+      throw new CorrectionTypeMismatchError(input.correctionType, true);
     }
     if (!correctionTypeFits(input.correctionType, day.punches)) {
       throw new CorrectionTypeMismatchError(input.correctionType);
@@ -331,6 +363,7 @@ export class RegularizationService {
     return {
       ...requestView(row),
       requester: { id: row.user.id, name: row.user.name, employeeCode: row.user.employeeCode },
+      supersedesRequestId: await this.repo.inForce(tx, row.userId, workDate),
       punches: punches.map(reviewPunchView),
       day: day ? storedDayView(day) : null,
     };
@@ -369,6 +402,7 @@ function requestAuditView(request: RegularizationRecord) {
     status: request.status,
     reviewerId: request.reviewerId,
     reviewedAt: request.reviewedAt?.toISOString() ?? null,
+    supersededByRequestId: request.supersededByRequestId,
     reasonLength: request.reason.length,
     reviewCommentLength: request.reviewNote?.length ?? null,
   };
@@ -407,12 +441,18 @@ export function requestView(request: RegularizationRecord): RegularizationView {
     reviewerId: request.reviewerId,
     reviewedAt: request.reviewedAt?.toISOString() ?? null,
     reviewComment: request.reviewNote,
+    supersededByRequestId: request.supersededByRequestId,
     createdAt: request.createdAt.toISOString(),
     updatedAt: request.updatedAt.toISOString(),
   };
 }
 
-export function storedDayView(day: DayRecord): StoredDayView {
+export function storedDayView(
+  day: Pick<
+    DayRecord,
+    'workDate' | 'status' | 'firstIn' | 'lastOut' | 'workedMinutes' | 'lateMinutes' | 'earlyOutMinutes' | 'overtimeMinutes' | 'breakMinutes' | 'reviewFlags' | 'finalizedAt'
+  >,
+): StoredDayView {
   return {
     workDate: fromDateColumn(day.workDate),
     status: day.status,

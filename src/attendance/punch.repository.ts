@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { localDate } from '../common/timezone.js';
 import {
   type OutsideFencePolicy,
   Prisma,
@@ -37,6 +38,11 @@ const PUNCH_SELECT = {
 } satisfies Prisma.PunchSelect;
 
 export type PunchRecord = Prisma.PunchGetPayload<{ select: typeof PUNCH_SELECT }>;
+
+/** The date a punch counts toward. Punches from before work dates were stored fall back to their local date. */
+export function punchWorkDate(punch: Pick<PunchRecord, 'workDate' | 'serverTime'>, timezone: string): string {
+  return punch.workDate ? fromDateColumn(punch.workDate) : localDate(punch.serverTime, timezone);
+}
 
 const DAY_SELECT = {
   id: true,
@@ -127,11 +133,14 @@ export interface DayPunchRecord extends StoredDayPunch {
   siteId: string | null;
 }
 
-/** Punches that count toward attendance: not rejected. */
-const COUNTED = { status: { in: ['ACCEPTED', 'FLAGGED'] as PunchStatus[] } };
+/** Punches that count toward attendance: not rejected by the evaluation, and not rejected by a reviewer. */
+export const COUNTED = {
+  status: { in: ['ACCEPTED', 'FLAGGED'] as PunchStatus[] },
+  reviews: { none: { decision: 'REJECTED' as const } },
+} satisfies Prisma.PunchWhereInput;
 
 /** Punches made on a device. Regularization punches never take part in the punch evaluation. */
-const DEVICE = { source: { not: 'REGULARIZATION' as const } };
+export const DEVICE = { source: { not: 'REGULARIZATION' as const } };
 
 /** How far back the recompute sweep looks for days that missed their recompute. */
 export const SWEEP_LOOKBACK_DAYS = 7;
@@ -257,12 +266,21 @@ export class PunchRepository {
   }
 
   /** Counted punches toward a work date, device and regularization, in the order they happened. */
-  dayPunches(tx: TenantTransaction, userId: string, workDate: string): Promise<DayPunchRecord[]> {
-    return tx.punch.findMany({
+  async dayPunches(tx: TenantTransaction, userId: string, workDate: string): Promise<DayPunchRecord[]> {
+    const rows = await tx.punch.findMany({
       where: { userId, workDate: toDateColumn(workDate), ...COUNTED },
       orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
-      select: { type: true, occurredAt: true, siteId: true, source: true, regularizationRequestId: true, createdAt: true },
+      select: {
+        type: true,
+        occurredAt: true,
+        siteId: true,
+        source: true,
+        regularizationRequestId: true,
+        createdAt: true,
+        regularizationRequest: { select: { supersededByRequestId: true } },
+      },
     });
+    return rows.map(({ regularizationRequest, ...punch }) => ({ ...punch, superseded: (regularizationRequest?.supersededByRequestId ?? null) !== null }));
   }
 
   /** The site a day belongs to: its first punch's site, else the user's live site. With its timezone, or the tenant's. */
@@ -280,13 +298,16 @@ export class PunchRepository {
     return row ?? { siteId: null, timezone: 'UTC' };
   }
 
-  /** The holiday, the approved leave touching the date (any day part), and whether a regularization request for it is open. */
+  /**
+   * The holiday, the approved leave touching the date (any day part), whether a regularization request for it
+   * is open, and whether a reviewer rejected one of its device punches.
+   */
   async dayContext(
     tx: TenantTransaction,
     userId: string,
     workDate: string,
     siteId: string | null,
-  ): Promise<{ holiday: boolean; leaves: ApprovedLeave[]; regularizationPending: boolean }> {
+  ): Promise<{ holiday: boolean; leaves: ApprovedLeave[]; regularizationPending: boolean; rejectedOnReview: boolean }> {
     const date = toDateColumn(workDate);
     const holiday = await tx.holiday.findFirst({ where: { date, OR: [{ siteId: null }, ...(siteId ? [{ siteId }] : [])] }, select: { id: true } });
     const leaves = await tx.leaveRequest.findMany({
@@ -294,10 +315,12 @@ export class PunchRepository {
       select: { startDate: true, endDate: true, startDayPart: true, endDayPart: true },
     });
     const pending = await tx.regularizationRequest.findFirst({ where: { userId, workDate: date, status: 'PENDING' }, select: { id: true } });
+    const rejected = await tx.punch.findFirst({ where: { userId, workDate: date, ...DEVICE, reviews: { some: { decision: 'REJECTED' } } }, select: { id: true } });
     return {
       holiday: holiday !== null,
       leaves: leaves.map((leave) => ({ ...leave, startDate: fromDateColumn(leave.startDate), endDate: fromDateColumn(leave.endDate) })),
       regularizationPending: pending !== null,
+      rejectedOnReview: rejected !== null,
     };
   }
 
@@ -360,7 +383,7 @@ export class PunchRepository {
     });
   }
 
-  /** Marks a day final. Only finalization and a regularization approval on a finalized day call this. */
+  /** Marks a day final. Only finalization, and a regularization approval or punch rejection on a finalized day, call this. */
   finalizeDay(tx: TenantTransaction, id: string, at: Date): Promise<DayRecord> {
     return tx.attendanceDay.update({ where: { id }, data: { finalizedAt: at }, select: DAY_SELECT });
   }
@@ -376,6 +399,7 @@ export class PunchRepository {
       FROM punches p
       LEFT JOIN attendance_days d ON d."userId" = p."userId" AND d."workDate" = p."workDate"
       WHERE p."workDate" >= ${today}::date - ${SWEEP_LOOKBACK_DAYS}::int AND p.status <> 'REJECTED' AND d."finalizedAt" IS NULL
+        AND NOT EXISTS (SELECT 1 FROM punch_reviews r WHERE r."punchId" = p.id AND r.decision = 'REJECTED')
       GROUP BY p."userId", p."workDate", d."punchCount"
       HAVING d."punchCount" IS NULL OR d."punchCount" <> count(*)
       ORDER BY p."workDate", p."userId"

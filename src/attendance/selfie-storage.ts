@@ -1,4 +1,4 @@
-import { HeadObjectCommand, NotFound, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, NotFound, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { Env } from '../config/env.js';
 import type { Secrets } from '../config/secrets.js';
@@ -6,6 +6,8 @@ import type { Secrets } from '../config/secrets.js';
 export const SELFIE_CONTENT_TYPE = 'image/jpeg';
 export const SELFIE_MAX_BYTES = 2 * 1024 * 1024;
 export const SELFIE_UPLOAD_TTL_SECONDS = 5 * 60;
+/** How long a selfie view link works. Every view is audited, so a link is not meant to be kept or shared. */
+export const SELFIE_VIEW_TTL_SECONDS = 60;
 
 /** Selfies live under the tenant and user, so a key names whose it is. */
 export function selfieKeyPrefix(tenantId: string, userId: string): string {
@@ -29,6 +31,8 @@ export abstract class SelfieStorage {
   abstract readonly available: boolean;
   /** A presigned PUT URL for the key, valid for SELFIE_UPLOAD_TTL_SECONDS. */
   abstract presignUpload(key: string): Promise<string>;
+  /** A presigned GET URL for the key, valid for SELFIE_VIEW_TTL_SECONDS. */
+  abstract presignView(key: string): Promise<string>;
   /** The object's size and type, or null when it does not exist. */
   abstract head(key: string): Promise<StoredObject | null>;
 }
@@ -37,6 +41,10 @@ export class UnconfiguredSelfieStorage extends SelfieStorage {
   readonly available = false;
 
   presignUpload(): Promise<string> {
+    return Promise.reject(new Error('Selfie storage is not configured'));
+  }
+
+  presignView(): Promise<string> {
     return Promise.reject(new Error('Selfie storage is not configured'));
   }
 
@@ -66,6 +74,10 @@ export class S3SelfieStorage extends SelfieStorage {
   presignUpload(key: string): Promise<string> {
     const command = new PutObjectCommand({ Bucket: this.bucket, Key: key, ContentType: SELFIE_CONTENT_TYPE });
     return getSignedUrl(this.signer, command, { expiresIn: SELFIE_UPLOAD_TTL_SECONDS });
+  }
+
+  presignView(key: string): Promise<string> {
+    return getSignedUrl(this.signer, new GetObjectCommand({ Bucket: this.bucket, Key: key }), { expiresIn: SELFIE_VIEW_TTL_SECONDS });
   }
 
   async head(key: string): Promise<StoredObject | null> {

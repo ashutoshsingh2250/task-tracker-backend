@@ -31,6 +31,20 @@ describe('createSelfieStorage', () => {
     expect(storage.available).toBe(false);
     await expect(storage.presignUpload('key')).rejects.toThrow(/not configured/);
     await expect(storage.head('key')).rejects.toThrow(/not configured/);
+    await expect(storage.presignView('key')).rejects.toThrow(/not configured/);
+  });
+
+  it('presigns a 60-second GET of the key on the public endpoint, for viewing', async () => {
+    const storage = createSelfieStorage(
+      env({ S3_ENDPOINT: 'http://seaweedfs:8333', S3_PUBLIC_ENDPOINT: 'https://files.example.test', S3_BUCKET: 'task-tracker-selfies' }),
+      { s3Credentials: credentials } as Secrets,
+    );
+    const key = `${selfieKeyPrefix(TENANT, USER)}${OBJECT}.jpg`;
+    const url = new URL(await storage.presignView(key));
+    expect(`${url.origin}${url.pathname}`).toBe(`https://files.example.test/task-tracker-selfies/${key}`);
+    expect(url.searchParams.get('X-Amz-Expires')).toBe('60');
+    expect(url.searchParams.get('x-id')).toBe('GetObject');
+    expect(url.toString()).not.toContain('example-secret');
   });
 
   it('presigns a short-lived JPEG PUT on the public endpoint, path style', async () => {

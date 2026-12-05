@@ -5,13 +5,13 @@ import { IsCalendarDate } from './attendance.dto.js';
 import { COMMENT_MAX_LENGTH, CORRECTION_TYPES, type CorrectionTypeValue, REASON_MAX_LENGTH, REASON_MIN_LENGTH, REJECT_COMMENT_MIN_LENGTH } from './regularization-rules.js';
 
 const STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'] as const;
-const DAY_STATUSES = ['PRESENT', 'ABSENT', 'LEAVE', 'HOLIDAY', 'WEEKOFF', 'INCOMPLETE', 'HALF_DAY', 'REGULARIZATION_PENDING'] as const;
+export const DAY_STATUSES = ['PRESENT', 'ABSENT', 'LEAVE', 'HOLIDAY', 'WEEKOFF', 'INCOMPLETE', 'HALF_DAY', 'REGULARIZATION_PENDING'] as const;
 type StatusValue = (typeof STATUSES)[number];
 const OFFSET = /(Z|[+-]\d{2}:\d{2})$/;
 const OFFSET_MESSAGE = 'Include the offset, for example +05:30 or Z.';
 
 /** At least `min` characters besides leading and trailing whitespace. */
-function MinTrimmedLength(min: number): PropertyDecorator {
+export function MinTrimmedLength(min: number): PropertyDecorator {
   return ValidateBy({
     name: 'minTrimmedLength',
     validator: {
@@ -105,6 +105,14 @@ export class RegularizationResponse {
   @ApiProperty({ nullable: true, type: String, description: 'The decision comment. Plain text.' })
   reviewComment: string | null;
 
+  @ApiProperty({
+    format: 'uuid',
+    nullable: true,
+    type: String,
+    description: 'Set on an approved request once a later approved request for the same date replaced it; its punches no longer count.',
+  })
+  supersededByRequestId: string | null;
+
   @ApiProperty({ format: 'date-time' })
   createdAt: string;
 
@@ -140,7 +148,7 @@ export class StoredDayResponse {
   @ApiProperty()
   breakMinutes: number;
 
-  @ApiProperty({ type: [String], description: 'WORKED_ON_LEAVE, WORKED_ON_HOLIDAY, WORKED_ON_WEEKOFF.' })
+  @ApiProperty({ type: [String], description: 'WORKED_ON_LEAVE, WORKED_ON_HOLIDAY, WORKED_ON_WEEKOFF, PUNCH_REJECTED_ON_REVIEW.' })
   reviewFlags: string[];
 
   @ApiProperty({ format: 'date-time', nullable: true, type: String, description: 'Set once the day is final.' })
@@ -190,6 +198,9 @@ export class RequesterResponse {
 export class PendingRegularizationResponse extends RegularizationResponse {
   @ApiProperty({ type: RequesterResponse })
   requester: RequesterResponse;
+
+  @ApiProperty({ format: 'uuid', nullable: true, type: String, description: 'The approved request for the date that approving this one would replace, or null.' })
+  supersedesRequestId: string | null;
 
   @ApiProperty({ type: [ReviewPunchResponse], description: "The date's punches, any status or source. No position, device, or selfie." })
   punches: ReviewPunchResponse[];

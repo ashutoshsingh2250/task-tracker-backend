@@ -164,13 +164,28 @@ export class RegularizationTimesInvalidError extends DomainError {
 }
 
 export class CorrectionTypeMismatchError extends DomainError {
-  constructor(correctionType: string) {
+  /** `regularized`: the date already has an approved correction, which only WRONG_TIMES can replace. */
+  constructor(correctionType: string, regularized = false) {
     super({
       status: 422,
       code: 'correction-type-mismatch',
       title: "The correction type does not match the day's punches",
-      detail: 'Check which punches the day has and choose the type that describes the correction.',
-      extensions: { correctionType },
+      detail: regularized
+        ? 'This date already has an approved correction. Use WRONG_TIMES to correct it again.'
+        : 'Check which punches the day has and choose the type that describes the correction.',
+      extensions: { correctionType, regularized },
+    });
+  }
+}
+
+export class DateCorrectionLimitError extends DomainError {
+  constructor(limit: number) {
+    super({
+      status: 409,
+      code: 'date-correction-limit',
+      title: 'This date has the most approved corrections allowed',
+      detail: `A date can be corrected at most ${limit} times. Ask HR to look at it.`,
+      extensions: { limit },
     });
   }
 }
@@ -243,6 +258,45 @@ export class RegularizationRequestClosedError extends DomainError {
 export class SelfApprovalError extends DomainError {
   constructor() {
     super({ status: 403, code: 'self-approval-forbidden', title: 'You cannot decide your own request', detail: 'Another approver in scope decides it.' });
+  }
+}
+
+/** Nobody reviews their own punches, at any scope. */
+export class SelfReviewError extends DomainError {
+  constructor() {
+    super({ status: 403, code: 'self-review-forbidden', title: 'You cannot review your own punch', detail: 'Another approver in scope reviews it.' });
+  }
+}
+
+/** Only a counted, flagged device punch is reviewed. */
+export class PunchNotReviewableError extends DomainError {
+  constructor(status: string) {
+    super({
+      status: 409,
+      code: 'punch-not-reviewable',
+      title: 'This punch does not need a review',
+      detail: 'Only flagged punches are reviewed. Accepted punches count as they are, and rejected ones never count.',
+      extensions: { status },
+    });
+  }
+}
+
+export class PunchAlreadyReviewedError extends DomainError {
+  constructor() {
+    super({ status: 409, code: 'punch-already-reviewed', title: 'This punch has already been reviewed', detail: 'A punch is reviewed once.' });
+  }
+}
+
+export class ViewLimitError extends DomainError {
+  constructor(what: 'selfie' | 'map', limit: number, windowMinutes: number, retryAfterSeconds: number) {
+    super({
+      status: 429,
+      code: 'view-limit-reached',
+      title: `You have viewed the most ${what === 'selfie' ? 'selfies' : 'punch maps'} allowed for now`,
+      detail: `You can view ${limit} every ${windowMinutes} minutes. Try again later.`,
+      extensions: { limit, windowMinutes },
+      headers: { 'Retry-After': String(Math.max(1, retryAfterSeconds)) },
+    });
   }
 }
 

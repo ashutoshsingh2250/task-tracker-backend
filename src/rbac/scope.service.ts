@@ -221,6 +221,11 @@ export class ScopeService {
     );
   }
 
+  /** A department and every department under it, the way a DEPARTMENT grant covers them. */
+  departmentSubtree(tx: TenantTransaction, departmentId: string): Promise<string[]> {
+    return this.repo.departmentSubtree(tx, [departmentId]);
+  }
+
   async departmentUnit(tx: TenantTransaction, departmentId: string): Promise<OrgUnit & { kind: 'DEPARTMENT' }> {
     return { kind: 'DEPARTMENT', id: departmentId, departmentPath: await this.repo.departmentPath(tx, departmentId) };
   }

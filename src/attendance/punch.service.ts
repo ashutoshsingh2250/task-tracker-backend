@@ -21,7 +21,7 @@ import {
   SelfieStorageUnavailableError,
 } from './attendance.errors.js';
 import { AttendanceRepository } from './attendance.repository.js';
-import { type PunchRecord, PunchRepository } from './punch.repository.js';
+import { type PunchRecord, PunchRepository, punchWorkDate } from './punch.repository.js';
 import { isSelfieKeyOf, SELFIE_CONTENT_TYPE, SELFIE_MAX_BYTES, SELFIE_UPLOAD_TTL_SECONDS, selfieKeyPrefix, SelfieStorage } from './selfie-storage.js';
 
 export interface PunchInput {
@@ -151,11 +151,7 @@ export class PunchService {
         : await this.policies.effectivePolicyForTenant(tx, ctx.tenantId);
       const timezone = site?.timezone ?? actor.tenantTimezone;
       const existingByKey = await this.repo.findByKey(tx, ctx.userId, input.idempotencyKey);
-      const lastCounted = await this.repo.lastCounted(tx, ctx.userId);
-      const openSessionClosesAt =
-        lastCounted?.type === 'IN'
-          ? await this.days.closesAt(tx, ctx.tenantId, ctx.userId, punchWorkDate(lastCounted, timezone))
-          : null;
+      const { last: lastCounted, closesAt: openSessionClosesAt } = await this.days.sessionState(tx, ctx.tenantId, ctx.userId, timezone);
       const recent = await this.repo.recentDevicePunches(tx, ctx.userId, RECENT_PUNCHES);
       const fences = site ? await this.repo.activeFences(tx, site.id) : [];
 
@@ -263,10 +259,6 @@ export class PunchService {
   private dayFor(tx: TenantTransaction, tenantId: string, userId: string, punch: PunchRecord): Promise<DayEvaluation> {
     return this.days.evaluate(tx, tenantId, userId, punchWorkDate(punch, 'UTC'));
   }
-}
-
-function punchWorkDate(punch: PunchRecord, timezone: string): string {
-  return punch.workDate ? fromDateColumn(punch.workDate) : localDate(punch.serverTime, timezone);
 }
 
 /** A device punch's position. Only regularization punches have none (punches_source_check), and they never get here. */

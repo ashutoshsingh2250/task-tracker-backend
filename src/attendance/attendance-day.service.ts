@@ -21,7 +21,7 @@ import {
 } from './attendance-day.js';
 import { type AttendancePolicy, defaultAttendancePolicy, resolveAttendancePolicy, siteOverrides, tenantPolicyOverrides } from './attendance-policy.js';
 import { fromDateColumn } from './attendance-rules.js';
-import { type DayRecord, daySnapshot, PunchRepository } from './punch.repository.js';
+import { type DayRecord, daySnapshot, type PunchRecord, PunchRepository, punchWorkDate } from './punch.repository.js';
 import { type DayCandidate, RecomputeRepository, type RecomputeRequestRow } from './recompute.repository.js';
 
 export const ATTENDANCE_RECOMPUTE_QUEUE = 'attendance-recompute';
@@ -146,7 +146,7 @@ export class AttendanceDayService {
     const shift = await this.shiftFor(tx, userId, workDate, stored);
     const policy = await this.policyFor(tx, tenantId, siteId);
     const closesAt = dayCloseAt(workDate, timezone, shift, policy.dayCloseBufferMinutes);
-    const { leaves, ...context } = await this.repo.dayContext(tx, userId, workDate, siteId);
+    const { leaves, rejectedOnReview, ...context } = await this.repo.dayContext(tx, userId, workDate, siteId);
     const periods = await this.repo.activePeriods(tx, userId);
     const active = activeOnDate(
       periods.map((period) => ({ startedOn: localDate(period.startedAt, timezone), endedOn: period.endedAt ? localDate(period.endedAt, timezone) : null })),
@@ -162,6 +162,7 @@ export class AttendanceDayService {
       onLeave: leaves.some((leave) => fullDayLeaveCovers(leave, workDate)),
       closed: this.clock.now().getTime() >= closesAt.getTime(),
       active,
+      rejectedOnReview: rejectedOnReview && effective.every((punch) => punch.regularizationRequestId === null),
     });
     return { workDate, timezone, siteId, shift, closesAt, policy, punches: effective, punchCount: punches.length, active, result, stored };
   }
@@ -173,6 +174,17 @@ export class AttendanceDayService {
     const shift = await this.shiftFor(tx, userId, workDate, stored);
     const policy = await this.policyFor(tx, tenantId, siteId);
     return dayCloseAt(workDate, timezone, shift, policy.dayCloseBufferMinutes);
+  }
+
+  /**
+   * The user's last counted device punch and, when it is a check-in, when its work date closes: what
+   * hasOpenSession decides "checked in" from. The punch state check and the live board both use it, so they
+   * agree. fallbackTimezone dates a punch stored without a work date.
+   */
+  async sessionState(tx: TenantTransaction, tenantId: string, userId: string, fallbackTimezone: string): Promise<{ last: PunchRecord | null; closesAt: Date | null }> {
+    const last = await this.repo.lastCounted(tx, userId);
+    const closesAt = last?.type === 'IN' ? await this.closesAt(tx, tenantId, userId, punchWorkDate(last, fallbackTimezone)) : null;
+    return { last, closesAt };
   }
 
   /**
@@ -189,7 +201,29 @@ export class AttendanceDayService {
    * approval"). Returns the row as it now is.
    */
   async applyRegularization(tx: TenantTransaction, tenantId: string, userId: string, workDate: string, requestId: string): Promise<DayRecord | null> {
-    const { day, row } = await this.store(tx, tenantId, userId, workDate, { reopenFinalized: true });
+    return this.reapply(tx, tenantId, userId, workDate, { regularizationRequestId: requestId }, {});
+  }
+
+  /**
+   * Recomputes the day after a reviewer rejects one of its punches, in the review's transaction, with the
+   * same single exception for a finalized day as a regularization approval. A stored row is rewritten even
+   * when the rules would no longer store the day (its only check-in was rejected on an open day, for
+   * example), so it never shows a punch that no longer counts (docs/DECISIONS.md, "Attendance views and
+   * flagged-punch review").
+   */
+  async applyPunchRejection(tx: TenantTransaction, tenantId: string, userId: string, workDate: string, reviewId: string): Promise<DayRecord | null> {
+    return this.reapply(tx, tenantId, userId, workDate, { punchReviewId: reviewId }, { rewriteStored: true });
+  }
+
+  private async reapply(
+    tx: TenantTransaction,
+    tenantId: string,
+    userId: string,
+    workDate: string,
+    cause: Record<string, string>,
+    options: { rewriteStored?: boolean },
+  ): Promise<DayRecord | null> {
+    const { day, row } = await this.store(tx, tenantId, userId, workDate, { ...options, reopenFinalized: true });
     if (!row || !day.stored?.finalizedAt) {
       return row;
     }
@@ -201,7 +235,7 @@ export class AttendanceDayService {
       entityType: 'AttendanceDay',
       entityId: saved.id,
       before: auditSnapshot(dayView(day.stored)),
-      after: auditSnapshot({ userId, ...dayView(saved), regularizationRequestId: requestId }),
+      after: auditSnapshot({ userId, ...dayView(saved), ...cause }),
       meta: {},
     });
     return saved;
@@ -213,14 +247,14 @@ export class AttendanceDayService {
     tenantId: string,
     userId: string,
     workDate: string,
-    options: { reopenFinalized?: boolean } = {},
+    options: { reopenFinalized?: boolean; rewriteStored?: boolean } = {},
   ): Promise<{ outcome: RecomputeOutcome; day: DayEvaluation; row: DayRecord | null }> {
     await this.repo.lockDay(tx, userId, workDate);
     const day = await this.evaluate(tx, tenantId, userId, workDate);
     if (day.stored?.finalizedAt && !options.reopenFinalized) {
       return { outcome: 'finalized', day, row: day.stored };
     }
-    if (!day.result.record) {
+    if (!day.result.record && !(options.rewriteStored && day.stored)) {
       return { outcome: 'not-recorded', day, row: day.stored };
     }
     const before = day.stored ? dayView(day.stored) : null;

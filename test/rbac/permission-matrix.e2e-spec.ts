@@ -109,7 +109,7 @@ describe('Permission matrix: every system role against every route', () => {
     );
   });
 
-  it('guards the punch and own-request routes with attendance:write (self only), and decisions with attendance:approve', () => {
+  it('guards the punch and own-request routes with attendance:write (self only), views with attendance:read, and decisions, reviews, and maps with attendance:approve', () => {
     const punchRoutes = routes
       .filter((route) => route.path.startsWith('/attendance/'))
       .map((route) => `${route.method.toUpperCase()} ${route.path} ${route.access.kind === 'permission' ? route.access.permissions.join('+') : route.access.kind}`)
@@ -124,6 +124,12 @@ describe('Permission matrix: every system role against every route', () => {
         'GET /attendance/regularization-requests/pending attendance:approve',
         'POST /attendance/regularization-requests/:requestId/approve attendance:approve',
         'POST /attendance/regularization-requests/:requestId/reject attendance:approve',
+        'GET /attendance/live-board attendance:read',
+        'GET /attendance/register attendance:read',
+        'GET /attendance/flagged-punches attendance:approve',
+        'POST /attendance/punches/:punchId/review attendance:approve',
+        'GET /attendance/punches/:punchId/selfie attendance:read',
+        'GET /attendance/day-map attendance:approve',
       ].sort(),
     );
   });
