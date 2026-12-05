@@ -11,6 +11,7 @@ import { auditAttendanceChange, auditSnapshot } from './attendance-common.js';
 import { fromDateColumn, isCalendarDate, toDateColumn } from './attendance-rules.js';
 import { HolidayExistsError } from './attendance.errors.js';
 import { AttendanceRepository, type HolidayRecord } from './attendance.repository.js';
+import { RecomputeRequests } from './recompute-requests.service.js';
 
 export interface HolidayView {
   id: string;
@@ -43,6 +44,7 @@ export class HolidaysService {
     private readonly prisma: PrismaService,
     private readonly repo: AttendanceRepository,
     private readonly scope: ScopeService,
+    private readonly recompute: RecomputeRequests,
   ) {}
 
   list(ctx: AuthContext, access: Access, query: HolidayListQuery): Promise<Page<HolidayView>> {
@@ -92,7 +94,7 @@ export class HolidaysService {
     if (siteId === null) {
       this.scope.assertAtTenant(access, 'attendance:configure', 'Adding a tenant-wide holiday');
     }
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+    return this.withRecompute(ctx.tenantId, async (tx, requests) => {
       await this.repo.lockConfig(tx, ctx.tenantId);
       if (siteId !== null) {
         // FOR SHARE: the site's deactivation guard counts upcoming holidays, so it waits for this one.
@@ -108,6 +110,7 @@ export class HolidaysService {
       }
       const holiday = holidayView(await this.repo.createHoliday(tx, { tenantId: ctx.tenantId, siteId, name, date }));
       await auditAttendanceChange(tx, ctx, meta, { action: 'holiday.created', entityType: 'Holiday', entityId: holiday.id, after: auditSnapshot(holiday) });
+      await requests(siteId, holiday.date, 'holiday.created');
       return holiday;
     });
   }
@@ -116,7 +119,7 @@ export class HolidaysService {
   update(ctx: AuthContext, access: Access, id: string, input: { name?: string; date?: string }, meta: RequestMeta): Promise<HolidayView> {
     requireSomeField(input, ['name', 'date']);
     const name = input.name === undefined ? undefined : cleanName(input.name);
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+    return this.withRecompute(ctx.tenantId, async (tx, requests) => {
       await this.repo.lockConfig(tx, ctx.tenantId);
       const before = await this.loadWritable(tx, access, id);
       const date = input.date === undefined ? undefined : toDateColumn(input.date);
@@ -131,13 +134,18 @@ export class HolidaysService {
         before: auditSnapshot(holidayView(before)),
         after: auditSnapshot(after),
       });
+      const previous = fromDateColumn(before.date);
+      if (previous !== after.date) {
+        await requests(before.siteId, previous, 'holiday.updated');
+        await requests(before.siteId, after.date, 'holiday.updated');
+      }
       return after;
     });
   }
 
   /** Deletes the row. Holidays have no dependants; the audit row keeps what it was. */
-  remove(ctx: AuthContext, access: Access, id: string, meta: RequestMeta): Promise<void> {
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+  async remove(ctx: AuthContext, access: Access, id: string, meta: RequestMeta): Promise<void> {
+    await this.withRecompute(ctx.tenantId, async (tx, requests) => {
       await this.repo.lockConfig(tx, ctx.tenantId);
       const before = await this.loadWritable(tx, access, id);
       await this.repo.deleteHoliday(tx, id);
@@ -147,7 +155,28 @@ export class HolidaysService {
         entityId: id,
         before: auditSnapshot(holidayView(before)),
       });
+      await requests(before.siteId, fromDateColumn(before.date), 'holiday.deleted');
     });
+  }
+
+  /**
+   * Runs the change in a tenant transaction that also stores a recompute request for each affected date
+   * (the site's users, or the tenant's for a tenant-wide holiday), then nudges the worker after the commit.
+   */
+  private async withRecompute<T>(
+    tenantId: string,
+    run: (tx: TenantTransaction, requests: (siteId: string | null, date: string, reason: string) => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    let requested = false;
+    const result = await this.prisma.withTenant(tenantId, (tx) =>
+      run(tx, async (siteId, date, reason) => {
+        requested = (await this.recompute.recomputeSite(tx, tenantId, siteId, date, date, reason)) || requested;
+      }),
+    );
+    if (requested) {
+      await this.recompute.nudge(tenantId);
+    }
+    return result;
   }
 
   private async load(tx: TenantTransaction, id: string): Promise<HolidayRecord> {

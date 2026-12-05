@@ -8,6 +8,7 @@ import { SELFIE_CONTENT_TYPE } from './selfie-storage.js';
 export const MAX_REPORTED_ACCURACY_M = 50_000;
 
 const STATUSES = ['PRESENT', 'ABSENT', 'LEAVE', 'HOLIDAY', 'WEEKOFF', 'INCOMPLETE', 'HALF_DAY', 'REGULARIZATION_PENDING'] as const;
+const REVIEW_FLAGS = ['WORKED_ON_LEAVE', 'WORKED_ON_HOLIDAY', 'WORKED_ON_WEEKOFF'] as const;
 const FLAGS = ['LOW_ACCURACY', 'OUTSIDE_GEOFENCE', 'CLOCK_SKEW', 'IMPOSSIBLE_TRAVEL', 'STATIC_LOCATION', 'MOCK_SUSPECTED'] as const;
 
 /** No user identifier: the punch is always the signed-in user's own. */
@@ -177,6 +178,13 @@ export class AttendanceDayResponse {
 
   @ApiProperty({ description: 'Time between a check-out and the next check-in.' })
   breakMinutes: number;
+
+  @ApiProperty({
+    enum: REVIEW_FLAGS,
+    isArray: true,
+    description: 'Set when the user punched on approved full-day leave, a holiday, or a week-off day; the punches decide the status.',
+  })
+  reviewFlags: (typeof REVIEW_FLAGS)[number][];
 
   @ApiProperty({ type: ShiftTimingResponse, nullable: true, description: 'The shift timing the day is computed with.' })
   shift: ShiftTimingResponse | null;

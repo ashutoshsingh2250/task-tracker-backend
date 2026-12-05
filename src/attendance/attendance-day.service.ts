@@ -1,14 +1,26 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { writeAudit } from '../audit/audit.repository.js';
 import { Clock } from '../common/clock.js';
-import { localDate } from '../common/timezone.js';
+import { addDays, localDate } from '../common/timezone.js';
+import { ENV } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
 import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
 import { auditSnapshot } from './attendance-common.js';
-import { computeAttendanceDay, type DayResult, type ShiftTiming } from './attendance-day.js';
+import {
+  activeOnDate,
+  computeAttendanceDay,
+  dayCloseAt,
+  dayFinalizesAt,
+  type DayResult,
+  fullDayLeaveCovers,
+  type ShiftTiming,
+} from './attendance-day.js';
+import { type AttendancePolicy, defaultAttendancePolicy, resolveAttendancePolicy, siteOverrides, tenantPolicyOverrides } from './attendance-policy.js';
 import { fromDateColumn } from './attendance-rules.js';
 import { type DayRecord, daySnapshot, PunchRepository } from './punch.repository.js';
+import { type DayCandidate, RecomputeRepository, type RecomputeRequestRow } from './recompute.repository.js';
 
 export const ATTENDANCE_RECOMPUTE_QUEUE = 'attendance-recompute';
 export const RECOMPUTE_SWEEP_EVERY_MS = 5 * 60_000;
@@ -20,6 +32,11 @@ export interface RecomputeJob {
   workDate: string;
 }
 
+/** Works through a tenant's stored recompute requests. Only a nudge: the sweep does the same. */
+export interface DrainJob {
+  tenantId: string;
+}
+
 const JOB_OPTIONS = {
   attempts: 5,
   backoff: { type: 'exponential', delay: 5_000 },
@@ -29,27 +46,43 @@ const JOB_OPTIONS = {
 
 const DISPATCH_TIMEOUT_MS = 2_000;
 
+/** User-dates recomputed per transaction while working through a recompute request. */
+export const REQUEST_CHUNK_DAYS = 200;
+/** Request chunks one drain handles before yielding; the next drain or sweep goes on. */
+const DRAIN_MAX_CHUNKS = 50;
+const REQUEST_TX_TIMEOUT_MS = 60_000;
+
 /** Hands day recomputes to the worker. Tests replace it to record or fail. */
 export abstract class RecomputeDispatcher {
   abstract dispatch(job: RecomputeJob): Promise<void>;
+  abstract drain(job: DrainJob): Promise<void>;
 }
 
 @Injectable()
 export class QueueRecomputeDispatcher extends RecomputeDispatcher {
-  constructor(@InjectQueue(ATTENDANCE_RECOMPUTE_QUEUE) private readonly queue: Queue<RecomputeJob>) {
+  constructor(@InjectQueue(ATTENDANCE_RECOMPUTE_QUEUE) private readonly queue: Queue<RecomputeJob | DrainJob>) {
     super();
   }
 
+  dispatch(job: RecomputeJob): Promise<void> {
+    return this.add('recompute', { tenantId: job.tenantId, userId: job.userId, workDate: job.workDate });
+  }
+
+  /** One waiting drain per tenant is enough, so the job id dedupes. */
+  drain(job: DrainJob): Promise<void> {
+    return this.add('drain', { tenantId: job.tenantId }, `drain-${job.tenantId}`);
+  }
+
   /**
-   * While Redis is down, BullMQ holds the add until it reconnects. The punch is already saved, so stop waiting
-   * after DISPATCH_TIMEOUT_MS; the sweep recomputes the day if the add never lands.
+   * While Redis is down, BullMQ holds the add until it reconnects. The change is already saved, so stop waiting
+   * after DISPATCH_TIMEOUT_MS; the sweep does the work if the add never lands.
    */
-  async dispatch(job: RecomputeJob): Promise<void> {
+  private async add(name: string, data: RecomputeJob | DrainJob, jobId?: string): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`Queue did not accept the job within ${DISPATCH_TIMEOUT_MS} ms`)), DISPATCH_TIMEOUT_MS);
     });
-    const added = this.queue.add('recompute', { tenantId: job.tenantId, userId: job.userId, workDate: job.workDate }, JOB_OPTIONS);
+    const added = this.queue.add(name, data, jobId ? { ...JOB_OPTIONS, jobId } : JOB_OPTIONS);
     added.catch(() => undefined);
     try {
       await Promise.race([added, timeout]);
@@ -64,85 +97,345 @@ export interface DayEvaluation {
   timezone: string;
   siteId: string | null;
   shift: ShiftTiming | null;
+  closesAt: Date;
+  policy: AttendancePolicy;
   punchCount: number;
   result: DayResult;
   stored: DayRecord | null;
 }
 
+export type RecomputeOutcome = 'stored' | 'unchanged' | 'not-recorded' | 'finalized';
+
+export interface SweepReport {
+  stale: number;
+  requests: number;
+  absences: number;
+  finalized: number;
+}
+
 /**
  * Computes attendance days. The punch endpoint evaluates without storing; the worker stores. A day keeps the
- * shift timing it was first computed with (docs/DECISIONS.md, "Shift edits apply going forward").
+ * shift timing it was first computed with (docs/DECISIONS.md, "Shift edits apply going forward"), and a
+ * finalized day is never recomputed.
  */
 @Injectable()
 export class AttendanceDayService {
   private readonly logger = new Logger(AttendanceDayService.name);
+  private readonly defaults: AttendancePolicy;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly repo: PunchRepository,
+    private readonly requests: RecomputeRepository,
     private readonly clock: Clock,
-  ) {}
+    @Inject(ENV) env: Env,
+  ) {
+    this.defaults = defaultAttendancePolicy(env);
+  }
 
-  async evaluate(tx: TenantTransaction, userId: string, workDate: string): Promise<DayEvaluation> {
+  async evaluate(tx: TenantTransaction, tenantId: string, userId: string, workDate: string): Promise<DayEvaluation> {
     const stored = await this.repo.findDay(tx, userId, workDate);
     const punches = await this.repo.dayPunches(tx, userId, workDate);
     const { siteId, timezone } = await this.repo.daySite(tx, userId, workDate);
-    const shift = (stored && daySnapshot(stored)) ?? (await this.repo.shiftsBetween(tx, userId, workDate, workDate)).get(workDate) ?? null;
-    const context = await this.repo.dayContext(tx, userId, workDate, siteId);
-    const result = computeAttendanceDay({ workDate, timezone, punches, shift, ...context });
-    return { workDate, timezone, siteId, shift, punchCount: punches.length, result, stored };
+    const shift = await this.shiftFor(tx, userId, workDate, stored);
+    const policy = await this.policyFor(tx, tenantId, siteId);
+    const closesAt = dayCloseAt(workDate, timezone, shift, policy.dayCloseBufferMinutes);
+    const { leaves, ...context } = await this.repo.dayContext(tx, userId, workDate, siteId);
+    const periods = await this.repo.activePeriods(tx, userId);
+    const active = activeOnDate(
+      periods.map((period) => ({ startedOn: localDate(period.startedAt, timezone), endedOn: period.endedAt ? localDate(period.endedAt, timezone) : null })),
+      workDate,
+    );
+    const result = computeAttendanceDay({
+      workDate,
+      timezone,
+      punches,
+      shift,
+      ...context,
+      onLeave: leaves.some((leave) => fullDayLeaveCovers(leave, workDate)),
+      closed: this.clock.now().getTime() >= closesAt.getTime(),
+      active,
+    });
+    return { workDate, timezone, siteId, shift, closesAt, policy, punchCount: punches.length, result, stored };
   }
 
-  /** Runs in the worker: computes the day and stores it, auditing a change as SYSTEM. */
-  async recompute(job: RecomputeJob): Promise<void> {
-    await this.prisma.withTenant(job.tenantId, async (tx) => {
-      await this.repo.lockDay(tx, job.userId, job.workDate);
-      const day = await this.evaluate(tx, job.userId, job.workDate);
-      const before = day.stored ? dayView(day.stored) : null;
-      const saved = await this.repo.upsertDay(
-        tx,
-        { tenantId: job.tenantId, userId: job.userId, workDate: job.workDate },
-        { ...day.result, punchCount: day.punchCount, computedAt: this.clock.now() },
-        day.shift,
+  /** When a work date closes; until then a check-in toward it stays open. */
+  async closesAt(tx: TenantTransaction, tenantId: string, userId: string, workDate: string): Promise<Date> {
+    const stored = await this.repo.findDay(tx, userId, workDate);
+    const { siteId, timezone } = await this.repo.daySite(tx, userId, workDate);
+    const shift = await this.shiftFor(tx, userId, workDate, stored);
+    const policy = await this.policyFor(tx, tenantId, siteId);
+    return dayCloseAt(workDate, timezone, shift, policy.dayCloseBufferMinutes);
+  }
+
+  /**
+   * Computes the day and stores it, in the caller's transaction, auditing a change as SYSTEM. A finalized
+   * day is left as it is; so is a stored day the rules would no longer record (docs/DECISIONS.md).
+   */
+  async recomputeIn(tx: TenantTransaction, tenantId: string, userId: string, workDate: string): Promise<RecomputeOutcome> {
+    return (await this.store(tx, tenantId, userId, workDate)).outcome;
+  }
+
+  /** recomputeIn, also returning the evaluation and the row as it now is. */
+  private async store(
+    tx: TenantTransaction,
+    tenantId: string,
+    userId: string,
+    workDate: string,
+  ): Promise<{ outcome: RecomputeOutcome; day: DayEvaluation; row: DayRecord | null }> {
+    await this.repo.lockDay(tx, userId, workDate);
+    const day = await this.evaluate(tx, tenantId, userId, workDate);
+    if (day.stored?.finalizedAt) {
+      return { outcome: 'finalized', day, row: day.stored };
+    }
+    if (!day.result.record) {
+      return { outcome: 'not-recorded', day, row: day.stored };
+    }
+    const before = day.stored ? dayView(day.stored) : null;
+    const saved = await this.repo.upsertDay(
+      tx,
+      { tenantId, userId, workDate },
+      { ...day.result, punchCount: day.punchCount, computedAt: this.clock.now() },
+      day.shift,
+    );
+    const after = dayView(saved);
+    if (JSON.stringify(before) === JSON.stringify(after)) {
+      return { outcome: 'unchanged', day, row: saved };
+    }
+    await writeAudit(tx, {
+      tenantId,
+      actorType: 'SYSTEM',
+      action: 'attendance_day.computed',
+      entityType: 'AttendanceDay',
+      entityId: saved.id,
+      before: before ? auditSnapshot(before) : undefined,
+      after: auditSnapshot({ userId, ...after }),
+      meta: {},
+    });
+    return { outcome: 'stored', day, row: saved };
+  }
+
+  /** Runs in the worker: one day per job. */
+  recompute(job: RecomputeJob): Promise<RecomputeOutcome> {
+    return this.prisma.withTenant(job.tenantId, (tx) => this.recomputeIn(tx, job.tenantId, job.userId, job.workDate));
+  }
+
+  /**
+   * Works through the tenant's stored recompute requests, a bounded chunk of user-dates per transaction.
+   * Returns how many chunks it handled.
+   */
+  async drainRequests(tenantId: string): Promise<number> {
+    let chunks = 0;
+    while (chunks < DRAIN_MAX_CHUNKS) {
+      const progressed = await this.prisma.withTenant(
+        tenantId,
+        async (tx) => {
+          const request = await this.requests.lockNextRequest(tx);
+          if (!request) {
+            return false;
+          }
+          await this.processRequestChunk(tx, tenantId, request);
+          return true;
+        },
+        { timeout: REQUEST_TX_TIMEOUT_MS },
       );
-      const after = dayView(saved);
-      if (JSON.stringify(before) !== JSON.stringify(after)) {
-        await writeAudit(tx, {
-          tenantId: job.tenantId,
-          actorType: 'SYSTEM',
-          action: 'attendance_day.computed',
-          entityType: 'AttendanceDay',
-          entityId: saved.id,
-          before: before ? auditSnapshot(before) : undefined,
-          after: auditSnapshot({ userId: job.userId, ...after }),
-          meta: {},
-        });
+      if (!progressed) {
+        break;
       }
+      chunks += 1;
+    }
+    return chunks;
+  }
+
+  private async processRequestChunk(tx: TenantTransaction, tenantId: string, request: RecomputeRequestRow): Promise<void> {
+    const dates = datesBetween(request.fromDate, request.toDate);
+    if (request.userId) {
+      for (const date of dates) {
+        await this.recomputeIn(tx, tenantId, request.userId, date);
+      }
+      await this.requests.deleteRequest(tx, request.id);
+      return;
+    }
+    const take = Math.max(1, Math.floor(REQUEST_CHUNK_DAYS / dates.length));
+    const users = await this.requests.requestUsers(tx, request, take);
+    for (const userId of users) {
+      for (const date of dates) {
+        await this.recomputeIn(tx, tenantId, userId, date);
+      }
+    }
+    if (users.length < take) {
+      await this.requests.deleteRequest(tx, request.id);
+    } else {
+      await this.requests.advanceRequest(tx, request.id, users[users.length - 1]);
+    }
+  }
+
+  /**
+   * Records each closed past day that has no row yet for users with a shift assignment: ABSENT on a working
+   * day, or LEAVE, HOLIDAY, or WEEKOFF. The rules skip days before the user became active, after they were
+   * deactivated, and not yet closed. One transaction per user; the unique (userId, workDate) and the day
+   * lock make a second run a no-op. Returns how many days it stored.
+   */
+  async detectAbsences(tenantId: string): Promise<number> {
+    const now = this.clock.now();
+    let stored = 0;
+    let cursor: string | null = null;
+    for (;;) {
+      const { users, days } = await this.prisma.withTenant(tenantId, (tx) => this.requests.absenceCandidates(tx, now, cursor));
+      if (users.length === 0) {
+        return stored;
+      }
+      for (const [userId, dates] of groupByUser(days)) {
+        try {
+          stored += await this.prisma.withTenant(
+            tenantId,
+            async (tx) => {
+              let count = 0;
+              for (const date of dates) {
+                count += (await this.recomputeIn(tx, tenantId, userId, date)) === 'stored' ? 1 : 0;
+              }
+              return count;
+            },
+            { timeout: REQUEST_TX_TIMEOUT_MS },
+          );
+        } catch (error) {
+          this.logger.error(`Absence detection failed for user ${userId}: ${(error as Error).message}`);
+        }
+      }
+      cursor = users[users.length - 1];
+    }
+  }
+
+  /**
+   * Finalizes stored days older than their site's regularization window: one last recompute, then
+   * finalizedAt, audited as SYSTEM. Returns how many days it finalized.
+   */
+  async finalizeDue(tenantId: string): Promise<number> {
+    const now = this.clock.now();
+    const latest = addDays(localDate(now, 'UTC'), -1);
+    const policies = new Map<string, AttendancePolicy>();
+    let finalized = 0;
+    let after: DayCandidate | null = null;
+    for (;;) {
+      const batch = await this.prisma.withTenant(tenantId, async (tx) => {
+        const candidates = await this.requests.finalizeCandidates(tx, latest, after);
+        const due: DayCandidate[] = [];
+        for (const day of candidates) {
+          const key = day.siteId ?? '';
+          let policy = policies.get(key);
+          if (!policy) {
+            policy = await this.policyFor(tx, tenantId, day.siteId);
+            policies.set(key, policy);
+          }
+          const earliest = dayFinalizesAt(day.workDate, day.timezone, dayCloseAt(day.workDate, day.timezone, null, 0), policy.regularizationWindowDays);
+          if (now.getTime() >= earliest.getTime()) {
+            due.push(day);
+          }
+        }
+        return { candidates, due };
+      });
+      for (const day of batch.due) {
+        try {
+          finalized += (await this.finalize(tenantId, day.userId, day.workDate)) ? 1 : 0;
+        } catch (error) {
+          this.logger.error(`Finalization failed for user ${day.userId} on ${day.workDate}: ${(error as Error).message}`);
+        }
+      }
+      if (batch.candidates.length === 0) {
+        return finalized;
+      }
+      after = batch.candidates[batch.candidates.length - 1];
+    }
+  }
+
+  /** Recomputes the day one last time and finalizes it, if it is due (also checked against its shift close). */
+  async finalize(tenantId: string, userId: string, workDate: string): Promise<boolean> {
+    return this.prisma.withTenant(tenantId, async (tx) => {
+      const { day, row } = await this.store(tx, tenantId, userId, workDate);
+      const now = this.clock.now();
+      if (!row || row.finalizedAt) {
+        return false;
+      }
+      if (now.getTime() < dayFinalizesAt(workDate, day.timezone, day.closesAt, day.policy.regularizationWindowDays).getTime()) {
+        return false;
+      }
+      const saved = await this.repo.finalizeDay(tx, row.id, now);
+      await writeAudit(tx, {
+        tenantId,
+        actorType: 'SYSTEM',
+        action: 'attendance_day.finalized',
+        entityType: 'AttendanceDay',
+        entityId: saved.id,
+        after: auditSnapshot({ userId, ...dayView(saved) }),
+        meta: {},
+      });
+      return true;
     });
   }
 
   /**
-   * Runs in the worker on a schedule: recomputes recent days whose recompute was missed, in every active
-   * tenant. Returns how many days it recomputed.
+   * Runs in the worker on a schedule, for every active tenant: works through stored recompute requests,
+   * recomputes recent days whose recompute was missed, records absences, and finalizes old days. Everything
+   * it needs is in the database, so a Redis outage only delays it.
    */
-  async sweep(): Promise<number> {
-    let count = 0;
+  async sweep(): Promise<SweepReport> {
+    const report: SweepReport = { stale: 0, requests: 0, absences: 0, finalized: 0 };
     for (const tenantId of await this.prisma.activeTenantIds()) {
-      const today = localDate(this.clock.now(), 'UTC');
+      const tenant = await this.sweepTenant(tenantId);
+      report.stale += tenant.stale;
+      report.requests += tenant.requests;
+      report.absences += tenant.absences;
+      report.finalized += tenant.finalized;
+    }
+    if (report.stale + report.requests + report.absences + report.finalized > 0) {
+      this.logger.log(
+        `Recompute sweep: ${report.stale} stale days, ${report.requests} request chunks, ${report.absences} absence days, ${report.finalized} finalized days`,
+      );
+    }
+    return report;
+  }
+
+  /** One tenant's part of the sweep. A failing step is logged and the next one still runs. */
+  async sweepTenant(tenantId: string): Promise<SweepReport> {
+    const report: SweepReport = { stale: 0, requests: 0, absences: 0, finalized: 0 };
+    const today = localDate(this.clock.now(), 'UTC');
+    await this.step(`requests for tenant ${tenantId}`, async () => {
+      report.requests += await this.drainRequests(tenantId);
+    });
+    await this.step(`stale days for tenant ${tenantId}`, async () => {
       const stale = await this.prisma.withTenant(tenantId, (tx) => this.repo.staleDays(tx, today));
       for (const day of stale) {
-        try {
+        await this.step(`recompute for user ${day.userId} on ${day.workDate}`, async () => {
           await this.recompute({ tenantId, ...day });
-          count += 1;
-        } catch (error) {
-          this.logger.error(`Recompute sweep failed for user ${day.userId} on ${day.workDate}: ${(error as Error).message}`);
-        }
+          report.stale += 1;
+        });
       }
+    });
+    await this.step(`absence detection for tenant ${tenantId}`, async () => {
+      report.absences += await this.detectAbsences(tenantId);
+    });
+    await this.step(`finalization for tenant ${tenantId}`, async () => {
+      report.finalized += await this.finalizeDue(tenantId);
+    });
+    return report;
+  }
+
+  private async step(what: string, run: () => Promise<void>): Promise<void> {
+    try {
+      await run();
+    } catch (error) {
+      this.logger.error(`Recompute sweep failed (${what}): ${(error as Error).message}`);
     }
-    if (count > 0) {
-      this.logger.log(`Recompute sweep recomputed ${count} attendance days`);
-    }
-    return count;
+  }
+
+  private async shiftFor(tx: TenantTransaction, userId: string, workDate: string, stored: DayRecord | null): Promise<ShiftTiming | null> {
+    return (stored && daySnapshot(stored)) ?? (await this.repo.shiftsBetween(tx, userId, workDate, workDate)).get(workDate) ?? null;
+  }
+
+  /** The effective attendance policy for a site, or the tenant's when the day has no site. */
+  private async policyFor(tx: TenantTransaction, tenantId: string, siteId: string | null): Promise<AttendancePolicy> {
+    const { settings, site } = await this.repo.policySources(tx, tenantId, siteId);
+    return resolveAttendancePolicy(this.defaults, tenantPolicyOverrides(settings), site ? siteOverrides(site) : {});
   }
 }
 
@@ -159,6 +452,24 @@ export function dayView(day: DayRecord) {
     overtimeMinutes: day.overtimeMinutes,
     breakMinutes: day.breakMinutes,
     punchCount: day.punchCount,
+    reviewFlags: day.reviewFlags,
+    finalizedAt: day.finalizedAt?.toISOString() ?? null,
     shift: daySnapshot(day),
   };
+}
+
+function datesBetween(from: string, to: string): string[] {
+  const dates: string[] = [];
+  for (let date = from; date <= to; date = addDays(date, 1)) {
+    dates.push(date);
+  }
+  return dates;
+}
+
+function groupByUser(days: readonly DayCandidate[]): Map<string, string[]> {
+  const byUser = new Map<string, string[]>();
+  for (const day of days) {
+    byUser.set(day.userId, [...(byUser.get(day.userId) ?? []), day.workDate]);
+  }
+  return byUser;
 }

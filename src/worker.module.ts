@@ -4,6 +4,7 @@ import { LoggerModule } from 'nestjs-pino';
 import { ATTENDANCE_RECOMPUTE_QUEUE, AttendanceDayService } from './attendance/attendance-day.service.js';
 import { AttendanceRecomputeProcessor, RecomputeSweepScheduler } from './attendance/attendance-recompute.processor.js';
 import { PunchRepository } from './attendance/punch.repository.js';
+import { RecomputeRepository } from './attendance/recompute.repository.js';
 import { AuthRepository } from './auth/auth.repository.js';
 import { KeyedHasher } from './auth/keyed-hash.js';
 import {
@@ -77,6 +78,7 @@ export class WorkerModule {
         InvitationService,
         InvitationProcessor,
         PunchRepository,
+        RecomputeRepository,
         AttendanceDayService,
         AttendanceRecomputeProcessor,
         RecomputeSweepScheduler,

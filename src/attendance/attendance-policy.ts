@@ -13,6 +13,8 @@ export interface AttendancePolicy {
   clockSkewLimitMinutes: number;
   impossibleTravelKmh: number;
   regularizationWindowDays: number;
+  /** A day closes this long after its shift ends, or at local midnight if later. */
+  dayCloseBufferMinutes: number;
   selfieRequired: boolean;
 }
 
@@ -32,6 +34,7 @@ export const POLICY_LIMITS = {
   clockSkewLimitMinutes: { min: 1, max: 60 },
   impossibleTravelKmh: { min: 50, max: 1200 },
   regularizationWindowDays: { min: 1, max: 60 },
+  dayCloseBufferMinutes: { min: 0, max: 720 },
 } as const;
 
 const int = (limits: { min: number; max: number }) => z.number().int().min(limits.min).max(limits.max);
@@ -43,6 +46,7 @@ export const POLICY_FIELDS = {
   clockSkewLimitMinutes: int(POLICY_LIMITS.clockSkewLimitMinutes),
   impossibleTravelKmh: int(POLICY_LIMITS.impossibleTravelKmh),
   regularizationWindowDays: int(POLICY_LIMITS.regularizationWindowDays),
+  dayCloseBufferMinutes: int(POLICY_LIMITS.dayCloseBufferMinutes),
   selfieRequired: z.boolean(),
 } satisfies { [K in AttendancePolicyKey]: z.ZodType<AttendancePolicy[K]> };
 
@@ -57,6 +61,7 @@ export function defaultAttendancePolicy(env: AttendanceEnvDefaults): AttendanceP
     clockSkewLimitMinutes: 5,
     impossibleTravelKmh: 250,
     regularizationWindowDays: 7,
+    dayCloseBufferMinutes: 180,
     selfieRequired: false,
   };
 }
@@ -79,6 +84,13 @@ export function parsePolicyOverrides(raw: unknown): AttendancePolicyOverrides {
 /** The tenant's overrides, kept in `tenants.settings.attendance`. */
 export function tenantPolicyOverrides(settings: unknown): AttendancePolicyOverrides {
   return parsePolicyOverrides((settings as { attendance?: unknown } | null)?.attendance);
+}
+
+/** The site's overrides: the outside-fence policy column plus the other keys from the JSON column. */
+export function siteOverrides(site: { outsideFencePolicy: OutsideFencePolicyValue | null; attendancePolicy: unknown }): AttendancePolicyOverrides {
+  const rest = parsePolicyOverrides(site.attendancePolicy);
+  delete rest.outsideFencePolicy;
+  return site.outsideFencePolicy ? { outsideFencePolicy: site.outsideFencePolicy, ...rest } : rest;
 }
 
 /**

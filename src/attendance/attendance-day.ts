@@ -24,19 +24,32 @@ export interface DayPunch {
   serverTime: Date;
 }
 
+export type AttendanceReviewFlagValue = 'WORKED_ON_LEAVE' | 'WORKED_ON_HOLIDAY' | 'WORKED_ON_WEEKOFF';
+
 export interface DayInput {
   workDate: string;
   timezone: string;
   /** Counted punches (ACCEPTED or FLAGGED) of the day, any order. */
   punches: readonly DayPunch[];
   shift: ShiftTiming | null;
+  /** A tenant-wide holiday, or one of the user's site. */
   holiday: boolean;
+  /** Approved full-day leave covers the date (fullDayLeaveCovers). */
   onLeave: boolean;
-  regularizationPending: boolean;
+  /** The day is past dayCloseAt. */
+  closed: boolean;
+  /** The user counted as active on the date (activeOnDate). */
+  active: boolean;
 }
 
 export interface DayResult {
   status: AttendanceStatusValue;
+  /**
+   * Whether the day is stored. A day with punches always is. A day without is stored only once closed,
+   * for a user active on the date with a shift: as LEAVE, HOLIDAY, WEEKOFF, or ABSENT.
+   */
+  record: boolean;
+  reviewFlags: AttendanceReviewFlagValue[];
   firstIn: Date | null;
   lastOut: Date | null;
   workedMinutes: number;
@@ -44,6 +57,14 @@ export interface DayResult {
   earlyOutMinutes: number;
   overtimeMinutes: number;
   breakMinutes: number;
+}
+
+/** An approved leave request's dates, as YYYY-MM-DD. */
+export interface ApprovedLeave {
+  startDate: string;
+  endDate: string;
+  startDayPart: 'FULL' | 'FIRST_HALF' | 'SECOND_HALF';
+  endDayPart: 'FULL' | 'FIRST_HALF' | 'SECOND_HALF';
 }
 
 /** An early check-in up to this long before a shift starts belongs to that shift, not to an overnight one ending. */
@@ -75,6 +96,57 @@ export function shiftWindow(workDate: string, timezone: string, shift: ShiftTimi
   const start = zonedInstant(workDate, shift.startMinute, timezone);
   const duration = shiftDurationMinutes(shift.startMinute, shift.endMinute);
   return { start, end: new Date(start.getTime() + duration * 60_000), netMinutes: duration - shift.breakMinutes };
+}
+
+/**
+ * When a work date closes: the later of the next local midnight and the shift end plus the buffer. An
+ * overnight shift ends on the next calendar day, so its date closes then. After close, an open check-in
+ * stays INCOMPLETE and a new check-in starts a new session.
+ */
+export function dayCloseAt(workDate: string, timezone: string, shift: ShiftTiming | null, bufferMinutes: number): Date {
+  const midnight = zonedInstant(addDays(workDate, 1), 0, timezone);
+  if (!shift) {
+    return midnight;
+  }
+  const end = shiftWindow(workDate, timezone, shift).end.getTime() + bufferMinutes * 60_000;
+  return new Date(Math.max(midnight.getTime(), end));
+}
+
+/**
+ * When a work date is finalized: once it is older than the regularization window, that is at local
+ * midnight starting day workDate + window + 1, and never before it closes.
+ */
+export function dayFinalizesAt(workDate: string, timezone: string, closesAt: Date, regularizationWindowDays: number): Date {
+  const windowEnd = zonedInstant(addDays(workDate, regularizationWindowDays + 1), 0, timezone);
+  return new Date(Math.max(windowEnd.getTime(), closesAt.getTime()));
+}
+
+/** An active period as site-local dates: the date it started, and the date it ended (null while open). */
+export interface ActivePeriodDates {
+  startedOn: string;
+  endedOn: string | null;
+}
+
+/**
+ * Whether a user counts as active on a date: some period started on or before the date and ended after it,
+ * or is still open. The date a period ends on no longer counts. A user who never became active has none.
+ */
+export function activeOnDate(periods: readonly ActivePeriodDates[], date: string): boolean {
+  return periods.some((period) => period.startedOn <= date && (period.endedOn === null || period.endedOn > date));
+}
+
+/**
+ * Whether approved leave covers the whole date. Days between the start and end are full; the start and
+ * end dates are full only with a FULL day part. Half days are deliverable 10's.
+ */
+export function fullDayLeaveCovers(leave: ApprovedLeave, date: string): boolean {
+  if (date < leave.startDate || date > leave.endDate) {
+    return false;
+  }
+  if (date === leave.startDate && leave.startDayPart !== 'FULL') {
+    return false;
+  }
+  return date !== leave.endDate || leave.endDayPart === 'FULL';
 }
 
 /**
@@ -125,8 +197,11 @@ export function computeAttendanceDay(input: DayInput): DayResult {
     overtimeMinutes = Math.max(0, workedMinutes - window.netMinutes - shift.overtimeThresholdMinutes);
   }
 
+  const { status, record } = dayStatus(input, { hasPunches: firstIn !== null, open, workedMinutes, netMinutes });
   return {
-    status: dayStatus(input, { hasPunches: firstIn !== null, open, workedMinutes, netMinutes }),
+    status,
+    record,
+    reviewFlags: firstIn ? reviewFlags(input) : [],
     firstIn,
     lastOut,
     workedMinutes,
@@ -137,27 +212,38 @@ export function computeAttendanceDay(input: DayInput): DayResult {
   };
 }
 
+/**
+ * Precedence (docs/DECISIONS.md, "Attendance day precedence"): approved full-day leave gives LEAVE;
+ * otherwise a holiday HOLIDAY; otherwise a non-working weekday WEEKOFF; otherwise punches give
+ * INCOMPLETE, HALF_DAY, or PRESENT; otherwise ABSENT. Punches on a leave, holiday, or week-off day win
+ * over it, and the day is flagged for review (reviewFlags). A day without punches is recorded only when
+ * closed, for a user active on the date with a shift. REGULARIZATION_PENDING is never set here.
+ */
 function dayStatus(
   input: DayInput,
   day: { hasPunches: boolean; open: boolean; workedMinutes: number; netMinutes: number | null },
-): AttendanceStatusValue {
-  if (input.regularizationPending) {
-    return 'REGULARIZATION_PENDING';
-  }
+): { status: AttendanceStatusValue; record: boolean } {
+  const recordable = day.hasPunches || (input.closed && input.active && input.shift !== null);
+  const dayOff: AttendanceStatusValue | null = input.onLeave ? 'LEAVE' : input.holiday ? 'HOLIDAY' : weekOff(input) ? 'WEEKOFF' : null;
   if (day.hasPunches) {
-    if (day.open) {
-      return 'INCOMPLETE';
-    }
-    return day.netMinutes !== null && day.workedMinutes < day.netMinutes / 2 ? 'HALF_DAY' : 'PRESENT';
+    const worked = day.open ? 'INCOMPLETE' : day.netMinutes !== null && day.workedMinutes < day.netMinutes / 2 ? 'HALF_DAY' : 'PRESENT';
+    return { status: worked, record: recordable };
   }
+  return { status: dayOff ?? 'ABSENT', record: recordable };
+}
+
+const weekOff = (input: DayInput) => input.shift?.weeklyOff.includes(weekdayOf(input.workDate)) ?? false;
+
+function reviewFlags(input: DayInput): AttendanceReviewFlagValue[] {
+  const flags: AttendanceReviewFlagValue[] = [];
   if (input.onLeave) {
-    return 'LEAVE';
+    flags.push('WORKED_ON_LEAVE');
   }
   if (input.holiday) {
-    return 'HOLIDAY';
+    flags.push('WORKED_ON_HOLIDAY');
   }
-  if (input.shift?.weeklyOff.includes(weekdayOf(input.workDate))) {
-    return 'WEEKOFF';
+  if (weekOff(input)) {
+    flags.push('WORKED_ON_WEEKOFF');
   }
-  return 'ABSENT';
+  return flags;
 }

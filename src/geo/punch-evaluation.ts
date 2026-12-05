@@ -57,9 +57,6 @@ export type RefusalCode = 'already-checked-in' | 'not-checked-in' | 'selfie-requ
 /** How many identical positions in a row (this punch included) count as static. */
 export const STATIC_LOCATION_COUNT = 5;
 
-/** An IN with no OUT counts as an open session for this long; after it, a new IN is allowed (docs/DECISIONS.md). */
-export const OPEN_SESSION_MAX_HOURS = 24;
-
 const pass = (step: StepName, reason: string): StepResult => ({ step, outcome: 'pass', flag: null, reason });
 const flagged = (step: StepName, flag: PunchFlagValue, reason: string): StepResult => ({ step, outcome: 'flag', flag, reason });
 
@@ -102,9 +99,12 @@ export function duplicateStep(type: PunchKind, serverTime: Date, last: CountedPu
 
 // ---------------------------------------------------------------- 3. state
 
-/** Whether the user's last counted punch is an IN that is still open at `at`. */
-export function hasOpenSession(last: CountedPunch | null, at: Date): boolean {
-  return last !== null && last.type === 'IN' && at.getTime() - last.serverTime.getTime() < OPEN_SESSION_MAX_HOURS * 3600_000;
+/**
+ * Whether the user's last counted punch is an IN that is still open at `at`: until its work date closes.
+ * After the close the day is INCOMPLETE and a new IN is allowed (docs/DECISIONS.md, "Day close").
+ */
+export function hasOpenSession(last: CountedPunch | null, at: Date, closesAt: Date | null): boolean {
+  return last !== null && last.type === 'IN' && closesAt !== null && at.getTime() < closesAt.getTime();
 }
 
 /** Check-in needs no open session; check-out needs one. */
@@ -268,6 +268,8 @@ export interface PunchEvaluationInput {
   existingByKey: { id: string } | null;
   /** The user's last counted (ACCEPTED or FLAGGED) punch. */
   lastCounted: CountedPunch | null;
+  /** When the work date of lastCounted closes, if lastCounted is a check-in; null otherwise. */
+  openSessionClosesAt: Date | null;
   /** The user's last counted (not rejected) device punch, for travel speed. */
   lastPlaced: PlacedPunch | null;
   /** Positions of the user's most recent punches, newest first. */
@@ -314,7 +316,7 @@ export function evaluatePunch(input: PunchEvaluationInput): PunchDecision {
   const early =
     stop(idempotencyStep(input.existingByKey)) ??
     stop(duplicateStep(input.type, input.serverTime, input.lastCounted, policy.duplicatePunchWindowSeconds)) ??
-    stop(stateStep(input.type, hasOpenSession(input.lastCounted, input.serverTime))) ??
+    stop(stateStep(input.type, hasOpenSession(input.lastCounted, input.serverTime, input.openSessionClosesAt))) ??
     stop(selfieStep(policy.selfieRequired, input.hasSelfie));
   if (early) {
     return early;

@@ -96,6 +96,15 @@ export class UpdateAttendancePolicyDto {
   @policyInt('regularizationWindowDays')
   regularizationWindowDays?: number | null;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    type: Number,
+    ...range('dayCloseBufferMinutes'),
+    description: 'Minutes after the shift end before a day closes; the day never closes before local midnight.',
+  })
+  @policyInt('dayCloseBufferMinutes')
+  dayCloseBufferMinutes?: number | null;
+
   @ApiPropertyOptional({ nullable: true, type: Boolean })
   @nullable
   @IsBoolean()
@@ -121,6 +130,9 @@ export class AttendancePolicyValues {
   @ApiProperty({ description: 'Days.' })
   regularizationWindowDays: number;
 
+  @ApiProperty({ description: 'Minutes.' })
+  dayCloseBufferMinutes: number;
+
   @ApiProperty()
   selfieRequired: boolean;
 }
@@ -143,6 +155,9 @@ export class AttendancePolicyOverrideValues {
 
   @ApiPropertyOptional()
   regularizationWindowDays?: number;
+
+  @ApiPropertyOptional()
+  dayCloseBufferMinutes?: number;
 
   @ApiPropertyOptional()
   selfieRequired?: boolean;

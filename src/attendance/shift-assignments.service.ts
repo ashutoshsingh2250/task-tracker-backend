@@ -14,6 +14,7 @@ import { auditAttendanceChange, auditAttendanceChanges, auditSnapshot } from './
 import { fromDateColumn, isCalendarDate, toDateColumn } from './attendance-rules.js';
 import { AssigneesOutOfScopeError, ShiftAssignmentOverlapError, ShiftAssignmentStartedError } from './attendance.errors.js';
 import { type AssignmentRecord, AttendanceRepository, type LockedUser, type OverlapRow } from './attendance.repository.js';
+import { RecomputeRequests } from './recompute-requests.service.js';
 
 export interface AssignmentView {
   id: string;
@@ -48,6 +49,7 @@ export class ShiftAssignmentsService {
     private readonly repo: AttendanceRepository,
     private readonly scope: ScopeService,
     private readonly clock: Clock,
+    private readonly recompute: RecomputeRequests,
   ) {}
 
   /** Assignments of the users the actor reaches with attendance:read, ordered by start date. */
@@ -110,7 +112,7 @@ export class ShiftAssignmentsService {
     meta: RequestMeta,
   ): Promise<AssignmentView> {
     requireSomeField(input, ['effectiveFrom', 'effectiveTo']);
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+    return this.withRecompute(ctx.tenantId, async (tx, request) => {
       const { record: before, user } = await this.lockAssignment(tx, access, id);
       const today = localDate(this.clock.now(), user.timezone);
       const from = input.effectiveFrom ?? fromDateColumn(before.startDate);
@@ -138,13 +140,15 @@ export class ShiftAssignmentsService {
         before: auditSnapshot(assignmentView(before)),
         after: auditSnapshot(after),
       });
+      // Both the dates the assignment covered and those it covers now.
+      await request(before.userId, minDate(from, currentFrom), maxDate(to ?? OPEN_END, currentTo ?? OPEN_END), 'shift_assignment.updated');
       return after;
     });
   }
 
   /** Removes an assignment that has not started yet. One that has started is ended with effectiveTo instead. */
-  remove(ctx: AuthContext, access: Access, id: string, meta: RequestMeta): Promise<void> {
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+  async remove(ctx: AuthContext, access: Access, id: string, meta: RequestMeta): Promise<void> {
+    await this.withRecompute(ctx.tenantId, async (tx, request) => {
       const { record, user } = await this.lockAssignment(tx, access, id);
       if (fromDateColumn(record.startDate) <= localDate(this.clock.now(), user.timezone)) {
         throw new ShiftAssignmentStartedError();
@@ -156,16 +160,41 @@ export class ShiftAssignmentsService {
         entityId: id,
         before: auditSnapshot(assignmentView(record)),
       });
+      await request(record.userId, fromDateColumn(record.startDate), dateOrNull(record.endDate) ?? OPEN_END, 'shift_assignment.deleted');
     });
+  }
+
+  /**
+   * Runs the change in a tenant transaction that also stores a recompute request for each user's affected
+   * dates, then nudges the worker after the commit. Requests are clipped to dates that can still change.
+   */
+  private async withRecompute<T>(
+    tenantId: string,
+    run: (tx: TenantTransaction, request: (userId: string, from: string, to: string, reason: string) => Promise<void>) => Promise<T>,
+    options?: { timeout: number },
+  ): Promise<T> {
+    let requested = false;
+    const result = await this.prisma.withTenant(
+      tenantId,
+      (tx) =>
+        run(tx, async (userId, from, to, reason) => {
+          requested = (await this.recompute.recomputeRange(tx, tenantId, userId, from, to, reason)) || requested;
+        }),
+      options,
+    );
+    if (requested) {
+      await this.recompute.nudge(tenantId);
+    }
+    return result;
   }
 
   private assign(ctx: AuthContext, access: Access, request: AssignmentRequest, meta: RequestMeta): Promise<AssignmentView[]> {
     const to = request.effectiveTo ?? null;
     checkRange(request.effectiveFrom, to);
     const field = request.usersField;
-    return this.prisma.withTenant(
+    return this.withRecompute(
       ctx.tenantId,
-      async (tx) => {
+      async (tx, recompute) => {
         if (!(await this.repo.lockShift(tx, request.shiftId, 'share'))) {
           throw invalidField('shiftId', 'Choose an active shift.');
         }
@@ -213,6 +242,9 @@ export class ShiftAssignmentsService {
             after: { ...auditSnapshot(assignment), ...(field === 'userIds' ? { bulk: true, bulkSize: rows.length } : {}) },
           })),
         );
+        for (const userId of request.userIds) {
+          await recompute(userId, request.effectiveFrom, to ?? OPEN_END, 'shift_assignment.created');
+        }
         return created;
       },
       { timeout: BULK_TIMEOUT_MS },
@@ -234,6 +266,11 @@ export class ShiftAssignmentsService {
     return { record, user };
   }
 }
+
+/** An open-ended assignment, as a date range end; RecomputeRequests clips it. */
+const OPEN_END = '9999-12-31';
+const minDate = (a: string, b: string) => (a < b ? a : b);
+const maxDate = (a: string, b: string) => (a > b ? a : b);
 
 function checkRange(from: string, to: string | null): void {
   if (to !== null && to < from) {

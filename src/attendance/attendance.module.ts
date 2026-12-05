@@ -21,6 +21,8 @@ import { HolidaysService } from './holidays.service.js';
 import { PunchController } from './punch.controller.js';
 import { PunchRepository } from './punch.repository.js';
 import { PunchService } from './punch.service.js';
+import { RecomputeRequests } from './recompute-requests.service.js';
+import { RecomputeRepository } from './recompute.repository.js';
 import { createSelfieStorage, SelfieStorage } from './selfie-storage.js';
 import { ShiftAssignmentsService } from './shift-assignments.service.js';
 import { ShiftsService } from './shifts.service.js';
@@ -48,11 +50,14 @@ import { ShiftsService } from './shifts.service.js';
     ShiftAssignmentsService,
     HolidaysService,
     PunchRepository,
+    RecomputeRepository,
     AttendanceDayService,
+    RecomputeRequests,
     PunchService,
     { provide: RecomputeDispatcher, useClass: QueueRecomputeDispatcher },
     { provide: SelfieStorage, inject: [ENV, SECRETS], useFactory: (env: Env, secrets: Secrets) => createSelfieStorage(env, secrets) },
   ],
-  exports: [AttendancePolicyService],
+  // RecomputeRequests.recomputeRange is how leave (deliverable 10) asks for days to be recomputed.
+  exports: [AttendancePolicyService, RecomputeRequests],
 })
 export class AttendanceModule {}

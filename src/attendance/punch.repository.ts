@@ -1,7 +1,15 @@
 import { Injectable } from '@nestjs/common';
-import { Prisma, type PunchFlag, type PunchRejectionReason, type PunchStatus, type PunchType, type Weekday } from '../generated/prisma/client.js';
+import {
+  type OutsideFencePolicy,
+  Prisma,
+  type PunchFlag,
+  type PunchRejectionReason,
+  type PunchStatus,
+  type PunchType,
+  type Weekday,
+} from '../generated/prisma/client.js';
 import type { TenantTransaction } from '../prisma/prisma.service.js';
-import type { DayResult, ShiftTiming } from './attendance-day.js';
+import type { ApprovedLeave, DayResult, ShiftTiming } from './attendance-day.js';
 import { fromDateColumn, toDateColumn } from './attendance-rules.js';
 
 const PUNCH_SELECT = {
@@ -48,6 +56,8 @@ const DAY_SELECT = {
   shiftGraceMinutes: true,
   shiftOvertimeThresholdMinutes: true,
   shiftWeeklyOff: true,
+  reviewFlags: true,
+  finalizedAt: true,
 } satisfies Prisma.AttendanceDaySelect;
 
 export type DayRecord = Prisma.AttendanceDayGetPayload<{ select: typeof DAY_SELECT }>;
@@ -223,20 +233,34 @@ export class PunchRepository {
     return row ?? { siteId: null, timezone: 'UTC' };
   }
 
-  async dayContext(
-    tx: TenantTransaction,
-    userId: string,
-    workDate: string,
-    siteId: string | null,
-  ): Promise<{ holiday: boolean; onLeave: boolean; regularizationPending: boolean }> {
+  /** The holiday and the approved leave touching the date (any day part) of a day. */
+  async dayContext(tx: TenantTransaction, userId: string, workDate: string, siteId: string | null): Promise<{ holiday: boolean; leaves: ApprovedLeave[] }> {
     const date = toDateColumn(workDate);
     const holiday = await tx.holiday.findFirst({ where: { date, OR: [{ siteId: null }, ...(siteId ? [{ siteId }] : [])] }, select: { id: true } });
-    const leave = await tx.leaveRequest.findFirst({
+    const leaves = await tx.leaveRequest.findMany({
       where: { userId, status: 'APPROVED', startDate: { lte: date }, endDate: { gte: date } },
-      select: { id: true },
+      select: { startDate: true, endDate: true, startDayPart: true, endDayPart: true },
     });
-    const regularization = await tx.regularizationRequest.findFirst({ where: { userId, workDate: date, status: 'PENDING' }, select: { id: true } });
-    return { holiday: holiday !== null, onLeave: leave !== null, regularizationPending: regularization !== null };
+    return {
+      holiday: holiday !== null,
+      leaves: leaves.map((leave) => ({ ...leave, startDate: fromDateColumn(leave.startDate), endDate: fromDateColumn(leave.endDate) })),
+    };
+  }
+
+  /** The user's active periods, oldest first: what decides whether the user counts as active on a date. */
+  activePeriods(tx: TenantTransaction, userId: string): Promise<{ startedAt: Date; endedAt: Date | null }[]> {
+    return tx.userActivePeriod.findMany({ where: { userId }, select: { startedAt: true, endedAt: true }, orderBy: { startedAt: 'asc' } });
+  }
+
+  /** The tenant settings and site columns the attendance policy is resolved from. */
+  async policySources(
+    tx: TenantTransaction,
+    tenantId: string,
+    siteId: string | null,
+  ): Promise<{ settings: Prisma.JsonValue; site: { outsideFencePolicy: OutsideFencePolicy | null; attendancePolicy: Prisma.JsonValue } | null }> {
+    const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { settings: true } });
+    const site = siteId ? await tx.site.findUnique({ where: { id: siteId }, select: { outsideFencePolicy: true, attendancePolicy: true } }) : null;
+    return { settings: tenant.settings, site };
   }
 
   findDay(tx: TenantTransaction, userId: string, workDate: string): Promise<DayRecord | null> {
@@ -272,6 +296,7 @@ export class PunchRepository {
       shiftGraceMinutes: shift?.graceMinutes ?? null,
       shiftOvertimeThresholdMinutes: shift?.overtimeThresholdMinutes ?? null,
       shiftWeeklyOff: (shift?.weeklyOff ?? []) as Weekday[],
+      reviewFlags: day.reviewFlags,
     };
     return tx.attendanceDay.upsert({
       where: { userId_workDate: { userId: key.userId, workDate: toDateColumn(key.workDate) } },
@@ -281,16 +306,22 @@ export class PunchRepository {
     });
   }
 
+  /** Marks a day final. Only finalization calls this; a finalized day is never recomputed. */
+  finalizeDay(tx: TenantTransaction, id: string, at: Date): Promise<DayRecord> {
+    return tx.attendanceDay.update({ where: { id }, data: { finalizedAt: at }, select: DAY_SELECT });
+  }
+
   /**
    * Recent days whose stored punch count differs from the counted punches stored for them, or that have no
-   * row yet: their recompute was missed (for example, Redis was down when the punch was saved).
+   * row yet: their recompute was missed (for example, Redis was down when the punch was saved). Finalized
+   * days are left alone.
    */
   staleDays(tx: TenantTransaction, today: string): Promise<{ userId: string; workDate: string }[]> {
     return tx.$queryRaw<{ userId: string; workDate: string }[]>`
       SELECT p."userId"::text AS "userId", to_char(p."workDate", 'YYYY-MM-DD') AS "workDate"
       FROM punches p
       LEFT JOIN attendance_days d ON d."userId" = p."userId" AND d."workDate" = p."workDate"
-      WHERE p."workDate" >= ${today}::date - ${SWEEP_LOOKBACK_DAYS}::int AND p.status <> 'REJECTED'
+      WHERE p."workDate" >= ${today}::date - ${SWEEP_LOOKBACK_DAYS}::int AND p.status <> 'REJECTED' AND d."finalizedAt" IS NULL
       GROUP BY p."userId", p."workDate", d."punchCount"
       HAVING d."punchCount" IS NULL OR d."punchCount" <> count(*)
       ORDER BY p."workDate", p."userId"

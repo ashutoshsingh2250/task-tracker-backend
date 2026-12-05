@@ -15,9 +15,9 @@ import {
   type AttendancePolicyOverrides,
   applyPolicyChange,
   defaultAttendancePolicy,
-  parsePolicyOverrides,
   POLICY_KEYS,
   resolveAttendancePolicy,
+  siteOverrides,
   tenantPolicyOverrides,
 } from './attendance-policy.js';
 import { AttendanceRepository, type SiteRow } from './attendance.repository.js';
@@ -147,14 +147,6 @@ export class AttendancePolicyService {
     return { siteId, tenant: tenantPolicy, overrides, effective: resolveAttendancePolicy(this.defaults, tenant, overrides) };
   }
 }
-
-/** The site's overrides: the outside-fence policy column plus the other keys from the JSON column. */
-export function siteOverrides(site: Pick<SiteRow, 'outsideFencePolicy' | 'attendancePolicy'>): AttendancePolicyOverrides {
-  const rest = parsePolicyOverrides(site.attendancePolicy);
-  delete rest.outsideFencePolicy;
-  return site.outsideFencePolicy ? { outsideFencePolicy: site.outsideFencePolicy, ...rest } : rest;
-}
-
 function asObject(value: Prisma.JsonValue): Prisma.InputJsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value) : {};
 }

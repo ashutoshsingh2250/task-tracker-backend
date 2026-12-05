@@ -64,6 +64,7 @@ export interface DayView {
   earlyOutMinutes: number;
   overtimeMinutes: number;
   breakMinutes: number;
+  reviewFlags: string[];
   shift: {
     shiftId: string;
     startTime: string;
@@ -151,6 +152,10 @@ export class PunchService {
       const timezone = site?.timezone ?? actor.tenantTimezone;
       const existingByKey = await this.repo.findByKey(tx, ctx.userId, input.idempotencyKey);
       const lastCounted = await this.repo.lastCounted(tx, ctx.userId);
+      const openSessionClosesAt =
+        lastCounted?.type === 'IN'
+          ? await this.days.closesAt(tx, ctx.tenantId, ctx.userId, punchWorkDate(lastCounted, timezone))
+          : null;
       const lastFix = await this.repo.lastCountedDevicePunch(tx, ctx.userId);
       const recent = await this.repo.recentDevicePunches(tx, ctx.userId, RECENT_PUNCHES);
       const fences = site ? await this.repo.activeFences(tx, site.id) : [];
@@ -164,6 +169,7 @@ export class PunchService {
         hasSelfie: Boolean(input.selfieKey),
         existingByKey,
         lastCounted,
+        openSessionClosesAt,
         lastPlaced: lastFix ? placed(lastFix) : null,
         recentPositions: recent.map((punch) => ({ lat: Number(punch.lat), lng: Number(punch.lng) })),
         fences: fences.map((fence) => ({ id: fence.id, lat: Number(fence.centerLat), lng: Number(fence.centerLng), radiusM: fence.radiusM })),
@@ -175,7 +181,7 @@ export class PunchService {
       }
       if (decision.kind === 'replay') {
         const punch = (await this.repo.findPunch(tx, decision.punchId))!;
-        return { punch, day: await this.dayFor(tx, ctx.userId, punch), replayed: true };
+        return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), replayed: true };
       }
 
       if (input.selfieKey && (await this.repo.selfieUsed(tx, input.selfieKey))) {
@@ -183,7 +189,7 @@ export class PunchService {
       }
       const workDate =
         input.type === 'OUT' && lastCounted
-          ? (lastCounted.workDate ? fromDateColumn(lastCounted.workDate) : localDate(lastCounted.serverTime, timezone))
+          ? punchWorkDate(lastCounted, timezone)
           : await this.checkInWorkDate(tx, ctx.userId, serverTime, timezone);
       const punch = await this.repo.insertPunch(tx, {
         tenantId: ctx.tenantId,
@@ -217,7 +223,7 @@ export class PunchService {
           evaluation: decision.steps.filter((step) => step.outcome !== 'pass').map((step) => ({ step: step.step, outcome: step.outcome, reason: step.reason })),
         },
       });
-      return { punch, day: await this.dayFor(tx, ctx.userId, punch), replayed: false };
+      return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), replayed: false };
     });
 
     if (!outcome.replayed && outcome.punch.status !== 'REJECTED' && outcome.punch.workDate) {
@@ -255,10 +261,13 @@ export class PunchService {
     return workDateForCheckIn(at, timezone, (date) => shifts.get(date) ?? null);
   }
 
-  private dayFor(tx: TenantTransaction, userId: string, punch: PunchRecord): Promise<DayEvaluation> {
-    const workDate = punch.workDate ? fromDateColumn(punch.workDate) : localDate(punch.serverTime, 'UTC');
-    return this.days.evaluate(tx, userId, workDate);
+  private dayFor(tx: TenantTransaction, tenantId: string, userId: string, punch: PunchRecord): Promise<DayEvaluation> {
+    return this.days.evaluate(tx, tenantId, userId, punchWorkDate(punch, 'UTC'));
   }
+}
+
+function punchWorkDate(punch: PunchRecord, timezone: string): string {
+  return punch.workDate ? fromDateColumn(punch.workDate) : localDate(punch.serverTime, timezone);
 }
 
 function placed(punch: PunchRecord) {
@@ -325,6 +334,7 @@ export function dayView(day: DayEvaluation): DayView {
     earlyOutMinutes: day.result.earlyOutMinutes,
     overtimeMinutes: day.result.overtimeMinutes,
     breakMinutes: day.result.breakMinutes,
+    reviewFlags: day.result.reviewFlags,
     shift: day.shift ? shiftTimingView(day.shift) : null,
   };
 }
