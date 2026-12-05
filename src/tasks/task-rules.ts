@@ -10,6 +10,13 @@ export const MAX_TASKS_PER_DAY = 100;
 export const SEARCH_MAX_LENGTH = 100;
 export const DEFAULT_BOARD_COLUMN_SIZE = 20;
 
+// ------------------------------------------------------------------- comments and attachments (deliverable 9b)
+
+export const COMMENT_BODY_MAX_LENGTH = 5000;
+export const COMMENT_RATE_LIMIT_PER_MINUTE = 10;
+export const MAX_ATTACHMENTS_PER_TASK = 20;
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024; // 25 MB
+
 /** Board keys start STEP apart; a new key goes halfway between its neighbours until they are closer than MIN_GAP. */
 export const SORT_KEY_STEP = 1024;
 export const MIN_SORT_KEY_GAP = 1e-6;

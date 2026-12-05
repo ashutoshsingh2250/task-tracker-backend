@@ -141,6 +141,43 @@ export interface NewActivity {
   createdAt: Date;
 }
 
+export interface AttachmentRowMin {
+  id: string;
+  taskId: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  objectKey: string;
+  uploadedById: string;
+  deletedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CommentRow {
+  id: string;
+  taskId: string;
+  authorId: string;
+  body: string;
+  mentionedUserIds: string[];
+  deletedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface AttachmentRow {
+  id: string;
+  taskId: string;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  objectKey: string;
+  uploadedById: string;
+  deletedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 const SUMMARY_COLUMNS = Prisma.sql`
   t.id::text AS id, t.title, t."statusId"::text AS "statusId", s.name AS "statusName", s.category::text AS category,
   t.priority::text AS priority, t."assigneeId"::text AS "assigneeId", t."creatorId"::text AS "creatorId", t."parentId"::text AS "parentId",
@@ -451,6 +488,53 @@ export class TasksRepository {
       WHERE ${Prisma.join(conditions, ' AND ')}
       ORDER BY t."sortOrder", t.id
       LIMIT ${limit + 1}`;
+  }
+
+  // ------------------------------------------------------------ comments (deliverable 9b)
+
+  listComments(tx: TenantTransaction, taskId: string, limit: number, after: { createdAt: Date; id: string } | null): Promise<CommentRow[]> {
+    return tx.taskComment.findMany({
+      where: { taskId, deletedAt: null, ...(after ? { OR: [{ createdAt: { lt: after.createdAt } }, { createdAt: after.createdAt, id: { lt: after.id } }] } : {}) },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      select: { id: true, taskId: true, authorId: true, body: true, mentionedUserIds: true, deletedAt: true, createdAt: true, updatedAt: true },
+    });
+  }
+
+  // ------------------------------------------------------------ attachments (deliverable 9b)
+
+  listAttachments(tx: TenantTransaction, taskId: string): Promise<AttachmentRow[]> {
+    return tx.taskAttachment.findMany({
+      where: { taskId, deletedAt: null },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, taskId: true, fileName: true, contentType: true, sizeBytes: true, objectKey: true, uploadedById: true, deletedAt: true, createdAt: true, updatedAt: true },
+    });
+  }
+
+  countAttachments(tx: TenantTransaction, taskId: string): Promise<number> {
+    return tx.taskAttachment.count({ where: { taskId, deletedAt: null } });
+  }
+
+  registerAttachment(tx: TenantTransaction, data: { id: string; tenantId: string; taskId: string; uploadedById: string; fileName: string; contentType: string; sizeBytes: number; objectKey: string; createdAt: Date }): Promise<AttachmentRow> {
+    return tx.taskAttachment.create({
+      data,
+      select: { id: true, taskId: true, fileName: true, contentType: true, sizeBytes: true, objectKey: true, uploadedById: true, deletedAt: true, createdAt: true, updatedAt: true },
+    });
+  }
+
+  findAttachment(tx: TenantTransaction, id: string): Promise<AttachmentRow | null> {
+    return tx.taskAttachment.findFirst({
+      where: { id, deletedAt: null },
+      select: { id: true, taskId: true, fileName: true, contentType: true, sizeBytes: true, objectKey: true, uploadedById: true, deletedAt: true, createdAt: true, updatedAt: true },
+    });
+  }
+
+  removeAttachment(tx: TenantTransaction, id: string): Promise<{ id: string; taskId: string }> {
+    return tx.taskAttachment.update({
+      where: { id },
+      data: { deletedAt: new Date() },
+      select: { id: true, taskId: true },
+    });
   }
 }
 

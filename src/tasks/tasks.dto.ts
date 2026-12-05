@@ -17,7 +17,7 @@ type CategoryValue = (typeof STATUS_CATEGORIES)[number];
 export const TASK_SORTS = ['createdAt', '-createdAt', 'dueAt', '-dueAt', 'priority', '-priority'] as const;
 export type TaskSortValue = (typeof TASK_SORTS)[number];
 export const ARCHIVED_FILTERS = ['exclude', 'include', 'only'] as const;
-export const ACTIVITY_TYPES = ['CREATED', 'UPDATED', 'STATUS_CHANGED', 'ASSIGNED', 'MOVED', 'ARCHIVED', 'RESTORED', 'WATCHER_CHANGED'] as const;
+export const ACTIVITY_TYPES = ['CREATED', 'UPDATED', 'STATUS_CHANGED', 'ASSIGNED', 'MOVED', 'ARCHIVED', 'RESTORED', 'WATCHER_CHANGED', 'COMMENTED'] as const;
 const BOOLEAN_STRINGS = ['true', 'false'] as const;
 type BooleanString = (typeof BOOLEAN_STRINGS)[number];
 
@@ -508,4 +508,102 @@ export class TaskWatcherPageResponse {
 
   @ApiProperty({ nullable: true, type: String })
   nextCursor: string | null;
+}
+
+// ---------------------------------------------------------------- comments and mentions (deliverable 9b)
+
+export class CreateCommentDto {
+  @ApiProperty({ format: 'uuid', description: 'The task to add the comment to.' })
+  @IsUUID()
+  taskId: string;
+
+  @ApiProperty({ maxLength: DESCRIPTION_MAX_LENGTH, description: 'Plain text, 1 to 5000 characters. Never render as HTML.' })
+  @IsString()
+  @MaxLength(DESCRIPTION_MAX_LENGTH * 4)
+  body: string;
+}
+
+export class CommentResponse {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+
+  @ApiProperty({ format: 'uuid' })
+  taskId: string;
+
+  @ApiProperty({ format: 'uuid', nullable: true })
+  authorId: string | null;
+
+  @ApiProperty()
+  body: string;
+
+  @ApiProperty({ type: [String], description: 'Mentioned user ids resolved from the body.' })
+  mentionedUserIds: string[];
+
+  @ApiProperty({ format: 'date-time', nullable: true })
+  deletedAt: string | null;
+
+  @ApiProperty({ format: 'date-time' })
+  createdAt: string;
+
+  @ApiProperty({ format: 'date-time' })
+  updatedAt: string;
+}
+
+export class CommentListQueryDto extends PageQueryDto {}
+
+export class CommentListResponse {
+  @ApiProperty({ type: [CommentResponse] })
+  items: CommentResponse[];
+
+  @ApiProperty({ nullable: true, type: String })
+  nextCursor: string | null;
+}
+
+// ---------------------------------------------------------------- attachments (deliverable 9b)
+
+export class CreateAttachmentDto {
+  @ApiProperty({ maxLength: 500, description: 'Original file name for display.' })
+  @IsString()
+  @MaxLength(500)
+  fileName: string;
+
+  @ApiProperty({ maxLength: 200, description: 'MIME type, for example image/jpeg.' })
+  @IsString()
+  @MaxLength(200)
+  contentType: string;
+
+  @ApiProperty({ description: 'File size in bytes. Max 25 MB.' })
+  @IsInt()
+  @Min(1)
+  @Max(25 * 1024 * 1024)
+  sizeBytes: number;
+}
+
+export class AttachmentResponse {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+
+  @ApiProperty({ format: 'uuid' })
+  taskId: string;
+
+  @ApiProperty()
+  fileName: string;
+
+  @ApiProperty()
+  contentType: string;
+
+  @ApiProperty()
+  sizeBytes: number;
+
+  @ApiProperty({ format: 'uuid' })
+  uploadedById: string;
+
+  @ApiProperty({ format: 'date-time', nullable: true })
+  deletedAt: string | null;
+
+  @ApiProperty({ format: 'date-time' })
+  createdAt: string;
+
+  @ApiProperty({ format: 'date-time' })
+  updatedAt: string;
 }
