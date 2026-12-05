@@ -96,6 +96,13 @@ enum PunchRejectionReason {
   NO_ACTIVE_GEOFENCE // the site has no active geofence under BLOCK
 }
 
+// Why a day computed from punches needs a reviewer: the user punched on a day they were not expected to work.
+enum AttendanceReviewFlag {
+  WORKED_ON_LEAVE
+  WORKED_ON_HOLIDAY
+  WORKED_ON_WEEKOFF
+}
+
 enum ApprovalStatus {
   PENDING
   APPROVED
@@ -229,6 +236,8 @@ model Tenant {
   mfaRecoveryCodes       MfaRecoveryCode[]
   userImports            UserImport[]
   auditLogs              AuditLog[]
+  recomputeRequests      AttendanceRecomputeRequest[]
+  userActivePeriods      UserActivePeriod[]
 
   @@map("tenants")
 }
@@ -264,12 +273,13 @@ model Site {
   createdAt          DateTime            @default(now()) @db.Timestamptz
   updatedAt          DateTime            @updatedAt @db.Timestamptz
 
-  tenant      Tenant       @relation(fields: [tenantId], references: [id])
-  legalEntity LegalEntity? @relation(fields: [legalEntityId], references: [id])
-  geofences   Geofence[]
-  users       User[]
-  holidays    Holiday[]
-  punches     Punch[]
+  tenant            Tenant                       @relation(fields: [tenantId], references: [id])
+  legalEntity       LegalEntity?                 @relation(fields: [legalEntityId], references: [id])
+  geofences         Geofence[]
+  users             User[]
+  holidays          Holiday[]
+  punches           Punch[]
+  recomputeRequests AttendanceRecomputeRequest[]
 
   @@unique([tenantId, legalEntityId, name], map: "sites_unique_name")
   @@index([tenantId])
@@ -379,19 +389,21 @@ model User {
   shiftAssignments       ShiftAssignment[]
   punches                Punch[]
   attendanceDays         AttendanceDay[]
-  regularizationRequests RegularizationRequest[] @relation("regularizationRequester")
-  regularizationReviews  RegularizationRequest[] @relation("regularizationReviewer")
+  recomputeRequests      AttendanceRecomputeRequest[]
+  activePeriods          UserActivePeriod[]
+  regularizationRequests RegularizationRequest[]      @relation("regularizationRequester")
+  regularizationReviews  RegularizationRequest[]      @relation("regularizationReviewer")
   leaveBalances          LeaveBalance[]
-  leaveRequests          LeaveRequest[]          @relation("leaveRequester")
-  leaveDecisions         LeaveRequest[]          @relation("leaveDecider")
-  assignedTasks          Task[]                  @relation("taskAssignee")
-  createdTasks           Task[]                  @relation("taskCreator")
+  leaveRequests          LeaveRequest[]               @relation("leaveRequester")
+  leaveDecisions         LeaveRequest[]               @relation("leaveDecider")
+  assignedTasks          Task[]                       @relation("taskAssignee")
+  createdTasks           Task[]                       @relation("taskCreator")
   taskComments           TaskComment[]
   taskAttachments        TaskAttachment[]
   taskWatches            TaskWatcher[]
   taskActivities         TaskActivity[]
-  timeEntries            TimeEntry[]             @relation("timeEntryOwner")
-  timeEntryApprovals     TimeEntry[]             @relation("timeEntryApprover")
+  timeEntries            TimeEntry[]                  @relation("timeEntryOwner")
+  timeEntryApprovals     TimeEntry[]                  @relation("timeEntryApprover")
   userImports            UserImport[]
   notifications          Notification[]
   sessions               Session[]
@@ -644,31 +656,34 @@ model Punch {
 }
 
 model AttendanceDay {
-  id                            String           @id @default(uuid()) @db.Uuid
-  tenantId                      String           @db.Uuid
-  userId                        String           @db.Uuid
-  workDate                      DateTime         @db.Date // computed in the site's timezone
-  firstIn                       DateTime?        @db.Timestamptz
-  lastOut                       DateTime?        @db.Timestamptz
-  workedMinutes                 Int              @default(0)
-  lateMinutes                   Int              @default(0)
-  earlyOutMinutes               Int              @default(0)
-  overtimeMinutes               Int              @default(0)
-  breakMinutes                  Int              @default(0) // gaps between a check-out and the next check-in
-  punchCount                    Int              @default(0) // counted punches the day was computed from; the recompute sweep compares it
+  id                            String                 @id @default(uuid()) @db.Uuid
+  tenantId                      String                 @db.Uuid
+  userId                        String                 @db.Uuid
+  workDate                      DateTime               @db.Date // computed in the site's timezone
+  firstIn                       DateTime?              @db.Timestamptz
+  lastOut                       DateTime?              @db.Timestamptz
+  workedMinutes                 Int                    @default(0)
+  lateMinutes                   Int                    @default(0)
+  earlyOutMinutes               Int                    @default(0)
+  overtimeMinutes               Int                    @default(0)
+  breakMinutes                  Int                    @default(0) // gaps between a check-out and the next check-in
+  punchCount                    Int                    @default(0) // counted punches the day was computed from; the recompute sweep compares it
   status                        AttendanceStatus
-  computedAt                    DateTime         @db.Timestamptz
+  computedAt                    DateTime               @db.Timestamptz
   // The shift timing the day was first computed with, kept so a later shift edit does not change history.
   // All null when no shift applied (CHECK in the migration).
-  shiftId                       String?          @db.Uuid
+  shiftId                       String?                @db.Uuid
   shiftStartMinute              Int?
   shiftEndMinute                Int?
   shiftBreakMinutes             Int?
   shiftGraceMinutes             Int?
   shiftOvertimeThresholdMinutes Int?
-  shiftWeeklyOff                Weekday[]        @default([])
-  createdAt                     DateTime         @default(now()) @db.Timestamptz
-  updatedAt                     DateTime         @updatedAt @db.Timestamptz
+  shiftWeeklyOff                Weekday[]              @default([])
+  reviewFlags                   AttendanceReviewFlag[] @default([])
+  // Set once the day is older than the regularization window; a recompute never changes a finalized day.
+  finalizedAt                   DateTime?              @db.Timestamptz
+  createdAt                     DateTime               @default(now()) @db.Timestamptz
+  updatedAt                     DateTime               @updatedAt @db.Timestamptz
 
   tenant Tenant @relation(fields: [tenantId], references: [id])
   user   User   @relation(fields: [userId], references: [id])
@@ -676,7 +691,48 @@ model AttendanceDay {
 
   @@unique([userId, workDate])
   @@index([tenantId, workDate])
+  @@index([tenantId, finalizedAt, workDate])
   @@map("attendance_days")
+}
+
+// Dates to recompute after a holiday, assignment, or leave change, written in the same transaction as the
+// change, so a Redis outage loses none. The worker works through one in user chunks (cursorUserId) and
+// deletes it when done. One user (userId), the users of a site (siteId), or the whole tenant (neither).
+model AttendanceRecomputeRequest {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  userId       String?  @db.Uuid
+  siteId       String?  @db.Uuid
+  fromDate     DateTime @db.Date
+  toDate       DateTime @db.Date
+  reason       String
+  cursorUserId String?  @db.Uuid // the last user id done, for requests that cover many users
+  createdAt    DateTime @default(now()) @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User?  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  site   Site?  @relation(fields: [siteId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, createdAt])
+  @@map("attendance_recompute_requests")
+}
+
+// When a user counted as active: opened when the user becomes ACTIVE (accepting the invitation, or a
+// reactivation straight to ACTIVE) and closed on deactivation, in the same transaction under the user row
+// lock. At most one open period per user (partial unique index in the migration). Attendance counts a
+// date that a period covers. Never deleted.
+model UserActivePeriod {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  userId    String    @db.Uuid
+  startedAt DateTime  @db.Timestamptz
+  endedAt   DateTime? @db.Timestamptz // null while the period is open
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, userId, startedAt])
+  @@map("user_active_periods")
 }
 
 model RegularizationRequest {
