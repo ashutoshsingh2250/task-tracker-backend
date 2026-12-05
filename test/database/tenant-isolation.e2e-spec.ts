@@ -23,20 +23,19 @@ describe('Tenant row isolation', () => {
   });
 
   it('lets a tenant read and update only its own row', async () => {
-    const [rows, updated] = await prisma.withTenant(b.tenant.id, (tx) =>
-      Promise.all([tx.tenant.findMany(), tx.tenant.updateMany({ data: { timezone: 'Asia/Kolkata' } })]),
-    );
+    const [rows, updated] = await prisma.withTenant(b.tenant.id, async (tx) => [
+      await tx.tenant.findMany(),
+      await tx.tenant.updateMany({ data: { timezone: 'Asia/Kolkata' } }),
+    ] as const);
     expect(rows.map((t) => t.id)).toEqual([b.tenant.id]);
     expect(updated.count).toBe(1);
   });
 
   it("does not let tenant B read tenant A's row", async () => {
-    const [byId, bySlug] = await prisma.withTenant(b.tenant.id, (tx) =>
-      Promise.all([
-        tx.tenant.findUnique({ where: { id: a.tenant.id } }),
-        tx.tenant.findUnique({ where: { slug: a.tenant.slug } }),
-      ]),
-    );
+    const [byId, bySlug] = await prisma.withTenant(b.tenant.id, async (tx) => [
+      await tx.tenant.findUnique({ where: { id: a.tenant.id } }),
+      await tx.tenant.findUnique({ where: { slug: a.tenant.slug } }),
+    ]);
     expect(byId).toBeNull();
     expect(bySlug).toBeNull();
   });

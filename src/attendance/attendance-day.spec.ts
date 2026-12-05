@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { computeAttendanceDay, type DayInput, type ShiftTiming, shiftWindow, workDateForCheckIn } from './attendance-day.js';
+import {
+  activeOnDate,
+  computeAttendanceDay,
+  dayCloseAt,
+  dayFinalizesAt,
+  type DayInput,
+  fullDayLeaveCovers,
+  type ShiftTiming,
+  shiftWindow,
+  workDateForCheckIn,
+} from './attendance-day.js';
 
 const TZ = 'Asia/Kolkata';
 /** 2026-12-07 is a Monday. Times are IST (UTC+05:30). */
@@ -23,7 +33,8 @@ const day = (overrides: Partial<DayInput>): DayInput => ({
   shift: DAY_SHIFT,
   holiday: false,
   onLeave: false,
-  regularizationPending: false,
+  closed: true,
+  active: true,
   ...overrides,
 });
 const punch = (type: 'IN' | 'OUT', time: string, date = '2026-12-07') => ({ type, serverTime: ist(date, time) });
@@ -39,6 +50,8 @@ describe('computeAttendanceDay', () => {
   it('is PRESENT for a full day, with the untaken break taken off', () => {
     expect(computeAttendanceDay(day({ punches: [punch('IN', '09:00'), punch('OUT', '18:00')] }))).toEqual({
       status: 'PRESENT',
+      record: true,
+      reviewFlags: [],
       firstIn: ist('2026-12-07', '09:00'),
       lastOut: ist('2026-12-07', '18:00'),
       workedMinutes: 480,
@@ -124,19 +137,207 @@ describe('computeAttendanceDay', () => {
     expect(result).toMatchObject({ firstIn: ist('2026-12-07', '09:00'), workedMinutes: 480 });
   });
 
-  it('without punches is LEAVE, HOLIDAY, WEEKOFF, or ABSENT, in that order', () => {
-    expect(computeAttendanceDay(day({ onLeave: true, holiday: true })).status).toBe('LEAVE');
-    expect(computeAttendanceDay(day({ holiday: true })).status).toBe('HOLIDAY');
-    expect(computeAttendanceDay(day({ workDate: '2026-12-05' })).status).toBe('WEEKOFF');
-    expect(computeAttendanceDay(day({})).status).toBe('ABSENT');
-    expect(computeAttendanceDay(day({ shift: null })).status).toBe('ABSENT');
+  it('counts no worked time past the last punch of a check-in left open at close', () => {
+    const result = computeAttendanceDay(day({ punches: [punch('IN', '09:00'), punch('OUT', '13:00'), punch('IN', '14:00')] }));
+    expect(result).toMatchObject({ status: 'INCOMPLETE', workedMinutes: 240 - 60 + 60, lastOut: ist('2026-12-07', '13:00'), earlyOutMinutes: 0 });
   });
 
-  it('is REGULARIZATION_PENDING while a request for the day is pending, whatever the punches', () => {
-    expect(computeAttendanceDay(day({ regularizationPending: true })).status).toBe('REGULARIZATION_PENDING');
-    expect(computeAttendanceDay(day({ regularizationPending: true, punches: [punch('IN', '09:00')] })).status).toBe(
-      'REGULARIZATION_PENDING',
+  it('places the half-day threshold at half the net shift of an overnight shift', () => {
+    // Net 450 minutes: under 225 worked is HALF_DAY.
+    const night = (out: string) => day({ shift: NIGHT_SHIFT, punches: [punch('IN', '22:00'), punch('OUT', out, '2026-12-08')] });
+    expect(computeAttendanceDay(night('02:14'))).toMatchObject({ status: 'HALF_DAY', workedMinutes: 254 - 30 });
+    expect(computeAttendanceDay(night('02:15'))).toMatchObject({ status: 'PRESENT', workedMinutes: 255 - 30 });
+  });
+
+  it('counts the late start of an overnight shift across midnight', () => {
+    const result = computeAttendanceDay(day({ shift: NIGHT_SHIFT, punches: [punch('IN', '00:15', '2026-12-08'), punch('OUT', '06:00', '2026-12-08')] }));
+    expect(result).toMatchObject({ lateMinutes: 135, status: 'PRESENT' });
+  });
+
+  it('takes the break off only where it was not punched, at the exact break length', () => {
+    const result = computeAttendanceDay(day({ punches: [punch('IN', '09:00'), punch('OUT', '13:00'), punch('IN', '14:00'), punch('OUT', '18:00')] }));
+    expect(result).toMatchObject({ breakMinutes: 60, workedMinutes: 480 });
+  });
+});
+
+describe('status precedence', () => {
+  type PunchKind = 'none' | 'open' | 'half' | 'full';
+  const PUNCHES: Record<PunchKind, DayInput['punches']> = {
+    none: [],
+    open: [punch('IN', '09:00')],
+    half: [punch('IN', '09:00'), punch('OUT', '12:00')],
+    full: [punch('IN', '09:00'), punch('OUT', '18:00')],
+  };
+  const PUNCH_STATUS = { open: 'INCOMPLETE', half: 'HALF_DAY', full: 'PRESENT' } as const;
+  const MONDAY = '2026-12-07';
+  const SATURDAY = '2026-12-12';
+  const cases = [];
+  for (const kind of Object.keys(PUNCHES) as PunchKind[]) {
+    for (const onLeave of [false, true]) {
+      for (const holiday of [false, true]) {
+        for (const weekOff of [false, true]) {
+          cases.push({ kind, onLeave, holiday, weekOff });
+        }
+      }
+    }
+  }
+
+  it.each(cases)('punches $kind, leave $onLeave, holiday $holiday, week-off $weekOff', ({ kind, onLeave, holiday, weekOff }) => {
+    const date = weekOff ? SATURDAY : MONDAY;
+    const result = computeAttendanceDay(
+      day({ workDate: date, onLeave, holiday, punches: PUNCHES[kind].map((p) => ({ type: p.type, serverTime: ist(date, p.serverTime.toISOString().slice(11, 16)) })) }),
     );
+    if (kind === 'none') {
+      expect(result.status).toBe(onLeave ? 'LEAVE' : holiday ? 'HOLIDAY' : weekOff ? 'WEEKOFF' : 'ABSENT');
+      expect(result.reviewFlags).toEqual([]);
+    } else {
+      expect(result.status).toBe(PUNCH_STATUS[kind]);
+      expect(result.reviewFlags).toEqual([
+        ...(onLeave ? ['WORKED_ON_LEAVE'] : []),
+        ...(holiday ? ['WORKED_ON_HOLIDAY'] : []),
+        ...(weekOff ? ['WORKED_ON_WEEKOFF'] : []),
+      ]);
+    }
+    expect(result.record).toBe(true);
+  });
+
+  it('records a day without punches only once closed, for a user active on the date, with a shift', () => {
+    for (const closed of [false, true]) {
+      for (const active of [false, true]) {
+        for (const shift of [null, DAY_SHIFT]) {
+          for (const flags of [{}, { onLeave: true }, { holiday: true }]) {
+            const result = computeAttendanceDay(day({ closed, active, shift, ...flags }));
+            expect(result.record, JSON.stringify({ closed, active, shift: shift?.shiftId, flags })).toBe(closed && active && shift !== null);
+          }
+        }
+      }
+    }
+  });
+
+  it('records a day with punches whether or not it is closed or the user is active', () => {
+    for (const closed of [false, true]) {
+      for (const active of [false, true]) {
+        expect(computeAttendanceDay(day({ closed, active, shift: null, punches: PUNCHES.open })).record).toBe(true);
+      }
+    }
+  });
+
+  it('still shows a status for a day it does not record', () => {
+    expect(computeAttendanceDay(day({ closed: false }))).toMatchObject({ status: 'ABSENT', record: false });
+    expect(computeAttendanceDay(day({ shift: null, holiday: true }))).toMatchObject({ status: 'HOLIDAY', record: false });
+  });
+
+  it('records a worked day on a date the user is not active (the deactivation date): the rule only stops absences', () => {
+    for (const kind of ['open', 'half', 'full'] as const) {
+      expect(computeAttendanceDay(day({ punches: PUNCHES[kind], active: false }))).toMatchObject({ status: PUNCH_STATUS[kind], record: true });
+    }
+    expect(computeAttendanceDay(day({ active: false }))).toMatchObject({ status: 'ABSENT', record: false });
+  });
+
+  it('never sets REGULARIZATION_PENDING (the regularization step owns it)', () => {
+    const statuses = new Set<string>();
+    for (const kind of Object.keys(PUNCHES) as PunchKind[]) {
+      for (const flags of [{}, { onLeave: true }, { holiday: true }, { workDate: SATURDAY }, { closed: false, active: false, shift: null }]) {
+        statuses.add(computeAttendanceDay(day({ punches: PUNCHES[kind], ...flags })).status);
+      }
+    }
+    expect(statuses.has('REGULARIZATION_PENDING')).toBe(false);
+  });
+});
+
+describe('dayCloseAt', () => {
+  it('closes a day shift at the next local midnight when the shift end plus buffer is earlier', () => {
+    expect(dayCloseAt('2026-12-07', TZ, DAY_SHIFT, 180)).toEqual(ist('2026-12-08', '00:00'));
+  });
+
+  it('closes at the shift end plus the buffer when that is after midnight', () => {
+    const late = { ...DAY_SHIFT, startMinute: 14 * 60, endMinute: 23 * 60 };
+    expect(dayCloseAt('2026-12-07', TZ, late, 180)).toEqual(ist('2026-12-08', '02:00'));
+    expect(dayCloseAt('2026-12-07', TZ, late, 60)).toEqual(ist('2026-12-08', '00:00'));
+    expect(dayCloseAt('2026-12-07', TZ, late, 61)).toEqual(ist('2026-12-08', '00:01'));
+  });
+
+  it('closes an overnight shift on the next day, at its end plus the buffer', () => {
+    expect(dayCloseAt('2026-12-07', TZ, NIGHT_SHIFT, 180)).toEqual(ist('2026-12-08', '09:00'));
+    expect(dayCloseAt('2026-12-07', TZ, NIGHT_SHIFT, 0)).toEqual(ist('2026-12-08', '06:00'));
+  });
+
+  it('closes at local midnight without a shift', () => {
+    expect(dayCloseAt('2026-12-07', TZ, null, 180)).toEqual(ist('2026-12-08', '00:00'));
+    expect(dayCloseAt('2026-12-07', 'America/New_York', null, 0)).toEqual(new Date('2026-12-08T05:00:00Z'));
+  });
+
+  it('marks the buffer edge: open one minute before the close, closed at it', () => {
+    const closesAt = dayCloseAt('2026-12-07', TZ, NIGHT_SHIFT, 180);
+    const at = (time: string) => computeAttendanceDay(day({ shift: NIGHT_SHIFT, closed: ist('2026-12-08', time) >= closesAt })).record;
+    expect(at('08:59')).toBe(false);
+    expect(at('09:00')).toBe(true);
+  });
+});
+
+describe('dayFinalizesAt', () => {
+  it('is local midnight once the date is older than the window', () => {
+    const closesAt = dayCloseAt('2026-12-07', TZ, DAY_SHIFT, 180);
+    expect(dayFinalizesAt('2026-12-07', TZ, closesAt, 7)).toEqual(ist('2026-12-15', '00:00'));
+    expect(dayFinalizesAt('2026-12-07', TZ, closesAt, 1)).toEqual(ist('2026-12-09', '00:00'));
+  });
+
+  it('is never before the day closes', () => {
+    expect(dayFinalizesAt('2026-12-07', TZ, ist('2026-12-09', '06:00'), 1)).toEqual(ist('2026-12-09', '06:00'));
+    expect(dayFinalizesAt('2026-12-07', TZ, ist('2026-12-08', '23:59'), 1)).toEqual(ist('2026-12-09', '00:00'));
+  });
+});
+
+describe('activeOnDate', () => {
+  it('counts an open period from the date it started', () => {
+    const open = [{ startedOn: '2026-12-07', endedOn: null }];
+    expect(activeOnDate(open, '2026-12-06')).toBe(false);
+    expect(activeOnDate(open, '2026-12-07')).toBe(true);
+    expect(activeOnDate(open, '2027-01-01')).toBe(true);
+  });
+
+  it('never counts a user without periods (never activated)', () => {
+    expect(activeOnDate([], '2026-12-08')).toBe(false);
+  });
+
+  it('stops counting on the date a period ended', () => {
+    const closed = [{ startedOn: '2026-12-01', endedOn: '2026-12-07' }];
+    expect(activeOnDate(closed, '2026-11-30')).toBe(false);
+    expect(activeOnDate(closed, '2026-12-06')).toBe(true);
+    expect(activeOnDate(closed, '2026-12-07')).toBe(false);
+  });
+
+  it('does not count a period that started and ended on the same date', () => {
+    expect(activeOnDate([{ startedOn: '2026-12-07', endedOn: '2026-12-07' }], '2026-12-07')).toBe(false);
+  });
+
+  it('counts every period and none of the three gaps between four of them', () => {
+    const periods = [
+      { startedOn: '2026-01-01', endedOn: '2026-02-01' },
+      { startedOn: '2026-03-01', endedOn: '2026-04-01' },
+      { startedOn: '2026-05-01', endedOn: '2026-06-01' },
+      { startedOn: '2026-07-01', endedOn: null },
+    ];
+    const counted = ['2026-01-01', '2026-01-31', '2026-03-01', '2026-03-31', '2026-05-15', '2026-07-01', '2027-01-01'];
+    const gaps = ['2025-12-31', '2026-02-01', '2026-02-28', '2026-04-01', '2026-04-30', '2026-06-01', '2026-06-30'];
+    expect(counted.filter((date) => !activeOnDate(periods, date))).toEqual([]);
+    expect(gaps.filter((date) => activeOnDate(periods, date))).toEqual([]);
+  });
+});
+
+describe('fullDayLeaveCovers', () => {
+  const leave = { startDate: '2026-12-07', endDate: '2026-12-09', startDayPart: 'FULL' as const, endDayPart: 'FULL' as const };
+
+  it('covers every date of a full-day leave, and nothing outside it', () => {
+    expect(fullDayLeaveCovers(leave, '2026-12-06')).toBe(false);
+    expect(['2026-12-07', '2026-12-08', '2026-12-09'].map((date) => fullDayLeaveCovers(leave, date))).toEqual([true, true, true]);
+    expect(fullDayLeaveCovers(leave, '2026-12-10')).toBe(false);
+  });
+
+  it('leaves half-day start and end dates to deliverable 10, keeping the days between', () => {
+    const halves = { ...leave, startDayPart: 'SECOND_HALF' as const, endDayPart: 'FIRST_HALF' as const };
+    expect(['2026-12-07', '2026-12-08', '2026-12-09'].map((date) => fullDayLeaveCovers(halves, date))).toEqual([false, true, false]);
+    expect(fullDayLeaveCovers({ ...leave, endDate: '2026-12-07', startDayPart: 'FIRST_HALF', endDayPart: 'FIRST_HALF' }, '2026-12-07')).toBe(false);
   });
 });
 

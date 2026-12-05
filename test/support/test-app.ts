@@ -6,7 +6,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { expect, inject } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
-import { RecomputeDispatcher, type RecomputeJob } from '../../src/attendance/attendance-day.service.js';
+import { type DrainJob, RecomputeDispatcher, type RecomputeJob } from '../../src/attendance/attendance-day.service.js';
 import { SelfieStorage, type StoredObject } from '../../src/attendance/selfie-storage.js';
 import { AuthRepository } from '../../src/auth/auth.repository.js';
 import { KeyedHasher } from '../../src/auth/keyed-hash.js';
@@ -150,6 +150,7 @@ class InlineOtpDispatcher extends OtpDispatcher {
 /** Records recompute jobs as they would be queued. Set failure to make dispatch throw, as it does while Redis is down. */
 export class RecomputeRecorder extends RecomputeDispatcher {
   readonly jobs: RecomputeJob[] = [];
+  readonly drains: DrainJob[] = [];
   failure: Error | null = null;
 
   dispatch(job: RecomputeJob): Promise<void> {
@@ -157,6 +158,14 @@ export class RecomputeRecorder extends RecomputeDispatcher {
       return Promise.reject(this.failure);
     }
     this.jobs.push(structuredClone(job));
+    return Promise.resolve();
+  }
+
+  drain(job: DrainJob): Promise<void> {
+    if (this.failure) {
+      return Promise.reject(this.failure);
+    }
+    this.drains.push(structuredClone(job));
     return Promise.resolve();
   }
 }

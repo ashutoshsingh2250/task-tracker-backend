@@ -23,6 +23,7 @@ export async function seedUser(
 ) {
   const tag = randomUUID().slice(0, 8);
   const password = options.password === undefined ? TEST_PASSWORD : options.password;
+  const status = options.status ?? 'ACTIVE';
   return runInTenant(owner, tenantId, async (tx) =>
     tx.user.create({
       data: {
@@ -30,8 +31,10 @@ export async function seedUser(
         email: `user-${tag}@example.test`,
         phone: options.phone,
         name: `Test user ${tag}`,
-        status: options.status ?? 'ACTIVE',
+        status,
         passwordHash: password === null ? null : await hashPassword(password),
+        // An ACTIVE user has an open active period, as activation through the app gives one.
+        activePeriods: status === 'ACTIVE' ? { create: { tenantId, startedAt: new Date() } } : undefined,
       },
     }),
   );

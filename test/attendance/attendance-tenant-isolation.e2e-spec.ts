@@ -146,25 +146,21 @@ describe('Attendance configuration tenant isolation', () => {
   });
 
   it("keeps tenant B's rows invisible and unwritable from tenant A's context, and from no context", async () => {
-    const reads = await prisma.withTenant(a.id, (tx) =>
-      Promise.all([
-        tx.geofence.findMany({ where: { id: bIds.geofence } }),
-        tx.shift.findMany({ where: { id: bIds.shift } }),
-        tx.shiftAssignment.findMany({ where: { id: bIds.assignment } }),
-        tx.holiday.findMany({ where: { id: { in: [bIds.holiday, bIds.siteHoliday] } } }),
-      ]),
-    );
+    const reads = await prisma.withTenant(a.id, async (tx) => [
+      await tx.geofence.findMany({ where: { id: bIds.geofence } }),
+      await tx.shift.findMany({ where: { id: bIds.shift } }),
+      await tx.shiftAssignment.findMany({ where: { id: bIds.assignment } }),
+      await tx.holiday.findMany({ where: { id: { in: [bIds.holiday, bIds.siteHoliday] } } }),
+    ]);
     expect(reads).toEqual([[], [], [], []]);
 
-    const updates = await prisma.withTenant(a.id, (tx) =>
-      Promise.all([
-        tx.geofence.updateMany({ where: { id: bIds.geofence }, data: { active: false } }),
-        tx.shift.updateMany({ where: { id: bIds.shift }, data: { deletedAt: new Date() } }),
-        tx.shiftAssignment.deleteMany({ where: { id: bIds.assignment } }),
-        tx.holiday.deleteMany({ where: { id: bIds.holiday } }),
-        tx.site.updateMany({ where: { id: bIds.site }, data: { outsideFencePolicy: 'ALLOW', attendancePolicy: {} } }),
-      ]),
-    );
+    const updates = await prisma.withTenant(a.id, async (tx) => [
+      await tx.geofence.updateMany({ where: { id: bIds.geofence }, data: { active: false } }),
+      await tx.shift.updateMany({ where: { id: bIds.shift }, data: { deletedAt: new Date() } }),
+      await tx.shiftAssignment.deleteMany({ where: { id: bIds.assignment } }),
+      await tx.holiday.deleteMany({ where: { id: bIds.holiday } }),
+      await tx.site.updateMany({ where: { id: bIds.site }, data: { outsideFencePolicy: 'ALLOW', attendancePolicy: {} } }),
+    ]);
     expect(updates.map((u) => u.count)).toEqual([0, 0, 0, 0, 0]);
 
     await expect(
@@ -188,15 +184,13 @@ describe('Attendance configuration tenant isolation', () => {
       await app.$disconnect();
     }
 
-    const intact = await runInTenant(owner, b.id, (tx) =>
-      Promise.all([
-        tx.geofence.findUniqueOrThrow({ where: { id: bIds.geofence } }),
-        tx.shift.findUniqueOrThrow({ where: { id: bIds.shift } }),
-        tx.shiftAssignment.count({ where: { id: bIds.assignment } }),
-        tx.holiday.count({ where: { id: { in: [bIds.holiday, bIds.siteHoliday] } } }),
-        tx.site.findUniqueOrThrow({ where: { id: bIds.site } }),
-      ]),
-    );
+    const intact = await runInTenant(owner, b.id, async (tx) => [
+      await tx.geofence.findUniqueOrThrow({ where: { id: bIds.geofence } }),
+      await tx.shift.findUniqueOrThrow({ where: { id: bIds.shift } }),
+      await tx.shiftAssignment.count({ where: { id: bIds.assignment } }),
+      await tx.holiday.count({ where: { id: { in: [bIds.holiday, bIds.siteHoliday] } } }),
+      await tx.site.findUniqueOrThrow({ where: { id: bIds.site } }),
+    ] as const);
     expect([intact[0].active, intact[0].radiusM, intact[1].deletedAt, intact[2], intact[3], intact[4].outsideFencePolicy]).toEqual([true, 100, null, 1, 2, 'BLOCK']);
   });
 });

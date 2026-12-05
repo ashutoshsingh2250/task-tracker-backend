@@ -14,6 +14,7 @@ interface Policy {
   clockSkewLimitMinutes: number;
   impossibleTravelKmh: number;
   regularizationWindowDays: number;
+  dayCloseBufferMinutes: number;
   selfieRequired: boolean;
 }
 
@@ -24,6 +25,7 @@ const SPEC_DEFAULTS: Policy = {
   clockSkewLimitMinutes: 5,
   impossibleTravelKmh: 250,
   regularizationWindowDays: 7,
+  dayCloseBufferMinutes: 180,
   selfieRequired: false,
 };
 
@@ -129,6 +131,8 @@ describe('Attendance policy', () => {
     ['impossibleTravelKmh', 1201],
     ['regularizationWindowDays', 0],
     ['regularizationWindowDays', 61],
+    ['dayCloseBufferMinutes', -1],
+    ['dayCloseBufferMinutes', 721],
     ['outsideFencePolicy', 'flag'],
     ['outsideFencePolicy', 'DENY'],
     ['selfieRequired', 'yes'],
@@ -145,7 +149,14 @@ describe('Attendance policy', () => {
 
   it('accepts the limits themselves', async () => {
     const site = await createUnit(t.server, admin, 'sites', {});
-    const limits = { accuracyThresholdM: 1000, duplicatePunchWindowSeconds: 10, clockSkewLimitMinutes: 60, impossibleTravelKmh: 50, regularizationWindowDays: 60 };
+    const limits = {
+      accuracyThresholdM: 1000,
+      duplicatePunchWindowSeconds: 10,
+      clockSkewLimitMinutes: 60,
+      impossibleTravelKmh: 50,
+      regularizationWindowDays: 60,
+      dayCloseBufferMinutes: 0,
+    };
     expect(bodyOf<{ overrides: object }>(await apiPatch(t.server, `/sites/${site}/attendance-policy`).set('Cookie', admin).send(limits).expect(200)).overrides).toEqual(limits);
     await apiPatch(t.server, `/sites/${site}/attendance-policy`).set('Cookie', admin).send({}).expect(400);
   });

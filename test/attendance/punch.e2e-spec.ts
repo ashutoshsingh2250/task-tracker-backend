@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AttendanceDayService } from '../../src/attendance/attendance-day.service.js';
+import { addDays, zonedInstant } from '../../src/common/timezone.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { runInTenant } from '../../src/prisma/prisma.service.js';
 import { ownerClient } from '../database/helpers.js';
@@ -235,6 +236,24 @@ describe('Punch', () => {
       expect(await punchesOf(user.id)).toHaveLength(1);
     });
 
+    it('does not treat a punch rejected by BLOCK as the earlier punch: a retry with a new key inside the window is processed normally', async () => {
+      const blocked = await newSite({ outsideFencePolicy: 'BLOCK' });
+      const { user, cookie } = await employee(blocked);
+      const rejected = bodyOf<PunchBody>(await punch(cookie, OUTSIDE).expect(201));
+      expect(rejected.punch.status).toBe('REJECTED');
+
+      t.clock.advance(30_000);
+      const retry = await punch(cookie, GATE).expect(201);
+      expect(retry.headers['idempotent-replayed']).toBeUndefined();
+      const body = bodyOf<PunchBody>(retry);
+      expect(body.replayed).toBe(false);
+      expect(body.punch).toMatchObject({ type: 'IN', status: 'ACCEPTED', flags: [], withinGeofence: true });
+      expect(body.punch.id).not.toBe(rejected.punch.id);
+      expect(body.day).toMatchObject({ status: 'INCOMPLETE', firstIn: body.punch.serverTime });
+      expect(t.recompute.jobs.filter((job) => job.userId === user.id)).toEqual([{ tenantId: tenant.id, userId: user.id, workDate: body.punch.workDate }]);
+      expect((await punchesOf(user.id)).map((p) => p.status)).toEqual(['REJECTED', 'ACCEPTED']);
+    });
+
     it('replays a punch by its key, from the header or the body, whatever the new payload says', async () => {
       const { user, cookie } = await employee();
       const key = randomUUID();
@@ -265,13 +284,20 @@ describe('Punch', () => {
       expect(await punchesOf(user.id)).toHaveLength(0);
     });
 
-    it('allows a new check-in once an open session is 24 hours old', async () => {
-      const { cookie } = await employee();
-      await punch(cookie).expect(201);
-      t.clock.advance(12 * 60 * MINUTE);
-      await punch(cookie).expect(409);
-      t.clock.advance(12 * 60 * MINUTE);
-      await punch(cookie).expect(201);
+    it('keeps a check-in open until its day closes, then allows a new one and leaves the old day INCOMPLETE', async () => {
+      const { user, cookie } = await employee();
+      const first = bodyOf<PunchBody>(await punch(cookie).expect(201));
+      // No shift: the day closes at the next local midnight at the site (Asia/Kolkata).
+      const closesAt = zonedInstant(addDays(first.punch.workDate!, 1), 0, 'Asia/Kolkata');
+      t.clock.advance(closesAt.getTime() - t.clock.now().getTime() - MINUTE);
+      expect(problemOf(await punch(cookie).expect(409)).type).toBe(problemType('already-checked-in'));
+      t.clock.advance(MINUTE);
+      const second = bodyOf<PunchBody>(await punch(cookie).expect(201));
+      expect(second.punch.workDate).toBe(addDays(first.punch.workDate!, 1));
+
+      await t.app.get(AttendanceDayService).recompute({ tenantId: tenant.id, userId: user.id, workDate: first.punch.workDate! });
+      const day = await runInTenant(owner, tenant.id, (tx) => tx.attendanceDay.findFirstOrThrow({ where: { userId: user.id } }));
+      expect(day).toMatchObject({ status: 'INCOMPLETE', workedMinutes: 0, lastOut: null, punchCount: 1 });
     });
 
     it('refuses a punch until the user has consented to location capture', async () => {
@@ -400,10 +426,13 @@ describe('Punch', () => {
       }
       expect(await punchesOf(user.id)).toHaveLength(1);
       const workDate = created.punch.workDate!;
-      const stored = () => runInTenant(owner, tenant.id, (tx) => tx.attendanceDay.findFirst({ where: { userId: user.id } }));
+      const stored = () =>
+        runInTenant(owner, tenant.id, (tx) => tx.attendanceDay.findFirst({ where: { userId: user.id, workDate: new Date(`${workDate}T00:00:00Z`) } }));
       expect(await stored()).toBeNull();
 
-      expect(await t.app.get(AttendanceDayService).sweep()).toBeGreaterThanOrEqual(1);
+      // The assignment left a recompute request, so the sweep stores the day from it or as a stale day.
+      const report = await t.app.get(AttendanceDayService).sweepTenant(tenant.id);
+      expect(report.requests + report.stale).toBeGreaterThanOrEqual(1);
       const day = await stored();
       expect(day).toMatchObject({
         status: 'INCOMPLETE',
@@ -426,7 +455,7 @@ describe('Punch', () => {
       expect(out.day.shift).toMatchObject({ startTime: '08:00', endTime: '17:00' });
       await t.app.get(AttendanceDayService).recompute({ tenantId: tenant.id, userId: user.id, workDate });
       expect(await stored()).toMatchObject({ status: 'PRESENT', punchCount: 2, shiftStartMinute: 8 * 60, workedMinutes: 540, overtimeMinutes: 15 });
-      // The sweep visits every active tenant in the shared test database, which other files fill in parallel.
+      // Earlier tests in this file leave days in the tenant for the sweep to work through.
     }, 20_000);
   });
 

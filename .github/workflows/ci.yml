@@ -61,8 +61,11 @@ jobs:
           echo "::add-mask::$app_password"
           docker exec -i "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -v db=tasktracker \
             -v owner_password="$owner_password" -v app_password="$app_password" < scripts/provision-database.sql
-          # The integration tests create and drop a fresh database per run.
+          # Test only: the integration tests create a fresh database per run (CREATEDB) and drop it
+          # WITH (FORCE), which ends app_user's leftover connections (pg_signal_backend).
+          # scripts/provision-database.sql, used in production, grants neither.
           docker exec "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'ALTER ROLE tasktracker_owner CREATEDB'
+          docker exec "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'GRANT pg_signal_backend TO tasktracker_owner'
           {
             echo "MIGRATION_DATABASE_URL=postgresql://tasktracker_owner:$owner_password@127.0.0.1:5432/tasktracker"
             echo "DATABASE_URL=postgresql://app_user:$app_password@127.0.0.1:5432/tasktracker"

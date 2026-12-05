@@ -6,26 +6,33 @@ import { runInTenant } from '../../src/prisma/prisma.service.js';
 import { unitName } from './org-fixtures.js';
 import { apiPost, bodyOf } from './test-app.js';
 
-/** Fictional users without a password, inserted in one statement, for tests that need many people. */
+/**
+ * Fictional users without a password, inserted in one statement, for tests that need many people. ACTIVE
+ * users get an open active period from `activeFrom` (default now).
+ */
 export async function seedPlainUsers(
   owner: PrismaClient,
   tenantId: string,
   count: number,
-  data: { siteId?: string | null; status?: UserStatus } = {},
+  data: { siteId?: string | null; status?: UserStatus; activeFrom?: Date } = {},
 ): Promise<string[]> {
   const ids = Array.from({ length: count }, () => randomUUID());
-  await runInTenant(owner, tenantId, (tx) =>
-    tx.user.createMany({
+  const status = data.status ?? 'ACTIVE';
+  await runInTenant(owner, tenantId, async (tx) => {
+    await tx.user.createMany({
       data: ids.map((id) => ({
         id,
         tenantId,
         email: `person-${id.slice(0, 13)}@example.test`,
         name: `Person ${id.slice(0, 8)}`,
-        status: data.status ?? 'ACTIVE',
+        status,
         siteId: data.siteId ?? null,
       })),
-    }),
-  );
+    });
+    if (status === 'ACTIVE') {
+      await tx.userActivePeriod.createMany({ data: ids.map((userId) => ({ tenantId, userId, startedAt: data.activeFrom ?? new Date() })) });
+    }
+  });
   return ids;
 }
 

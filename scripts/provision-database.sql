@@ -5,6 +5,8 @@
 -- tasktracker_owner owns the database and schema and runs migrations (MIGRATION_DATABASE_URL).
 -- app_user is the application role (DATABASE_URL): no ownership, no superuser, no BYPASSRLS, so RLS
 -- always applies to it. Its table privileges come from the app_user_privileges migration.
+-- Neither role gets CREATEDB or pg_signal_backend here: only CI and the local infra init script grant
+-- them, for the integration tests' throwaway databases.
 CREATE ROLE tasktracker_owner LOGIN PASSWORD :'owner_password';
 CREATE ROLE app_user LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'app_password';
 CREATE DATABASE :"db" OWNER tasktracker_owner;

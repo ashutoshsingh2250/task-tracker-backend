@@ -10,7 +10,6 @@ import {
   hasOpenSession,
   idempotencyStep,
   impossibleTravelStep,
-  OPEN_SESSION_MAX_HOURS,
   outsideFenceStep,
   type PunchEvaluationInput,
   punchOutcome,
@@ -87,13 +86,14 @@ describe('stateStep and hasOpenSession', () => {
     expect(stateStep('OUT', true).outcome).toBe('pass');
   });
 
-  it('treats an IN as open for 24 hours', () => {
+  it('treats an IN as open until its work date closes', () => {
     const lastIn = { id: 'p1', type: 'IN' as const, serverTime: T0 };
-    const limit = OPEN_SESSION_MAX_HOURS * 3600;
-    expect(hasOpenSession(lastIn, at(limit - 1))).toBe(true);
-    expect(hasOpenSession(lastIn, at(limit))).toBe(false);
-    expect(hasOpenSession({ ...lastIn, type: 'OUT' }, at(1))).toBe(false);
-    expect(hasOpenSession(null, at(1))).toBe(false);
+    const closesAt = at(10 * 3600);
+    expect(hasOpenSession(lastIn, at(10 * 3600 - 1), closesAt)).toBe(true);
+    expect(hasOpenSession(lastIn, closesAt, closesAt)).toBe(false);
+    expect(hasOpenSession(lastIn, at(1), null)).toBe(false);
+    expect(hasOpenSession({ ...lastIn, type: 'OUT' }, at(1), closesAt)).toBe(false);
+    expect(hasOpenSession(null, at(1), closesAt)).toBe(false);
   });
 });
 
@@ -239,6 +239,7 @@ describe('evaluatePunch', () => {
     hasSelfie: false,
     existingByKey: null,
     lastCounted: null,
+    openSessionClosesAt: null,
     lastPlaced: null,
     recentPositions: [],
     fences: [{ id: 'f1', radiusM: 100, ...CENTER }],

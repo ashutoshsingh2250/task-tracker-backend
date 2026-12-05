@@ -34,13 +34,11 @@ describe('RBAC tenant isolation', () => {
   });
 
   it("does not show tenant B's roles, permissions, or assignments to tenant A", async () => {
-    const [roles, permissions, assignments] = await prisma.withTenant(a.id, (tx) =>
-      Promise.all([
-        tx.role.findMany({ where: { id: { in: [bIds.customRole, bIds.systemRole] } } }),
-        tx.rolePermission.findMany({ where: { roleId: bIds.customRole } }),
-        tx.roleAssignment.findMany({ where: { id: bIds.assignment } }),
-      ]),
-    );
+    const [roles, permissions, assignments] = await prisma.withTenant(a.id, async (tx) => [
+      await tx.role.findMany({ where: { id: { in: [bIds.customRole, bIds.systemRole] } } }),
+      await tx.rolePermission.findMany({ where: { roleId: bIds.customRole } }),
+      await tx.roleAssignment.findMany({ where: { id: bIds.assignment } }),
+    ] as const);
     expect([roles, permissions, assignments]).toEqual([[], [], []]);
   });
 
@@ -57,12 +55,10 @@ describe('RBAC tenant isolation', () => {
       ),
     ).rejects.toThrow(/row-level security policy/);
 
-    const [updated, deleted] = await prisma.withTenant(a.id, (tx) =>
-      Promise.all([
-        tx.role.updateMany({ where: { id: bIds.customRole }, data: { name: 'Renamed' } }),
-        tx.roleAssignment.deleteMany({ where: { id: bIds.assignment } }),
-      ]),
-    );
+    const [updated, deleted] = await prisma.withTenant(a.id, async (tx) => [
+      await tx.role.updateMany({ where: { id: bIds.customRole }, data: { name: 'Renamed' } }),
+      await tx.roleAssignment.deleteMany({ where: { id: bIds.assignment } }),
+    ] as const);
     expect([updated.count, deleted.count]).toEqual([0, 0]);
   });
 
@@ -83,9 +79,10 @@ describe('RBAC tenant isolation', () => {
     await apiPost(t.server, `/admin/users/${bIds.user}/unlock`).set('Cookie', cookie).expect(404);
     await apiPost(t.server, `/admin/users/${bIds.user}/mfa-reset`).set('Cookie', cookie).expect(404);
 
-    const intact = await prisma.withTenant(b.id, (tx) =>
-      Promise.all([tx.role.findUniqueOrThrow({ where: { id: bIds.customRole } }), tx.roleAssignment.count({ where: { id: bIds.assignment } })]),
-    );
+    const intact = await prisma.withTenant(b.id, async (tx) => [
+      await tx.role.findUniqueOrThrow({ where: { id: bIds.customRole } }),
+      await tx.roleAssignment.count({ where: { id: bIds.assignment } }),
+    ] as const);
     expect(intact[0].name).not.toBe('Taken over');
     expect(intact[1]).toBe(1);
   });

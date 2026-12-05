@@ -6,9 +6,9 @@ import {
   parsePolicyOverrides,
   POLICY_FIELDS,
   resolveAttendancePolicy,
+  siteOverrides,
   tenantPolicyOverrides,
 } from './attendance-policy.js';
-import { siteOverrides } from './attendance-policy.service.js';
 
 const defaults = defaultAttendancePolicy({ GEO_OUTSIDE_FENCE_DEFAULT: 'FLAG', GEO_ACCURACY_THRESHOLD_M: 100 });
 
@@ -21,6 +21,7 @@ describe('attendance policy defaults', () => {
       clockSkewLimitMinutes: 5,
       impossibleTravelKmh: 250,
       regularizationWindowDays: 7,
+      dayCloseBufferMinutes: 180,
       selfieRequired: false,
     });
     expect(defaultAttendancePolicy({ GEO_OUTSIDE_FENCE_DEFAULT: 'BLOCK', GEO_ACCURACY_THRESHOLD_M: 50 })).toMatchObject({
@@ -71,6 +72,10 @@ describe('stored overrides', () => {
         somethingElse: 1,
       }),
     ).toEqual({ duplicatePunchWindowSeconds: 30, selfieRequired: true });
+    expect(parsePolicyOverrides({ dayCloseBufferMinutes: 0 })).toEqual({ dayCloseBufferMinutes: 0 });
+    expect(parsePolicyOverrides({ dayCloseBufferMinutes: 720 })).toEqual({ dayCloseBufferMinutes: 720 });
+    expect(parsePolicyOverrides({ dayCloseBufferMinutes: 721 })).toEqual({});
+    expect(parsePolicyOverrides({ dayCloseBufferMinutes: -1 })).toEqual({});
     expect(parsePolicyOverrides(null)).toEqual({});
     expect(parsePolicyOverrides([1, 2])).toEqual({});
     expect(parsePolicyOverrides('BLOCK')).toEqual({});

@@ -337,6 +337,9 @@ describe('User lifecycle', () => {
       const row = await userRow(owner, tenant.id, user.id);
       expect(row.status).toBe('ACTIVE');
       expect(row.invitationExpiresAt).toBeNull();
+      // Activation, not the invitation, opens the user's first active period.
+      const periods = await runInTenant(owner, tenant.id, (tx) => tx.userActivePeriod.findMany({ where: { userId: user.id } }));
+      expect(periods).toMatchObject([{ startedAt: t.clock.now(), endedAt: null }]);
     });
   });
 });

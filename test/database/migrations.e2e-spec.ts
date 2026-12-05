@@ -101,8 +101,11 @@ describe('Migrations on a fresh database', () => {
     // Import plans are marked applied, never deleted.
     expect(byTable.user_imports).toEqual(['INSERT', 'SELECT', 'UPDATE']);
 
+    // Active periods are opened and closed, never deleted.
+    expect(byTable.user_active_periods).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+
     const fullAccess = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
-    const restricted = new Set(['audit_logs', 'punches', 'tenants', 'otp_codes', 'user_imports', '_prisma_migrations']);
+    const restricted = new Set(['audit_logs', 'punches', 'tenants', 'otp_codes', 'user_imports', 'user_active_periods', '_prisma_migrations']);
     const wrong = grants
       .filter((g) => !restricted.has(g.table) && JSON.stringify(g.privileges) !== JSON.stringify(fullAccess))
       .map((g) => `${g.table}: ${g.privileges.join(', ') || 'none'}`);
@@ -498,6 +501,139 @@ describe('Migrations on a fresh database', () => {
         runInTenant(app, tenantId, (tx) => tx.punch.update({ where: { id: punch.id }, data: { status: 'FLAGGED' } })),
       ).rejects.toThrow(/permission denied/);
       await expect(runInTenant(app, tenantId, (tx) => tx.punch.delete({ where: { id: punch.id } }))).rejects.toThrow(/permission denied/);
+    } finally {
+      await app.$disconnect();
+    }
+  });
+
+  it('adds day finalization, review flags, user active periods, and recompute requests (migration attendance_day_finalization)', async () => {
+    const columns = await owner.$queryRaw<{ column: string; type: string; nullable: string; default: string | null }[]>`
+      SELECT table_name || '.' || column_name AS "column", udt_name AS "type", is_nullable AS "nullable", column_default AS "default"
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND (table_name = 'user_active_periods'
+          OR (table_name = 'users' AND column_name IN ('activeSince', 'deactivatedAt'))
+          OR (table_name = 'attendance_days' AND column_name IN ('finalizedAt', 'reviewFlags')))
+      ORDER BY 1`;
+    expect(columns).toEqual([
+      { column: 'attendance_days.finalizedAt', type: 'timestamptz', nullable: 'YES', default: null },
+      { column: 'attendance_days.reviewFlags', type: '_AttendanceReviewFlag', nullable: 'YES', default: `ARRAY[]::"AttendanceReviewFlag"[]` },
+      { column: 'user_active_periods.endedAt', type: 'timestamptz', nullable: 'YES', default: null },
+      { column: 'user_active_periods.id', type: 'uuid', nullable: 'NO', default: null },
+      { column: 'user_active_periods.startedAt', type: 'timestamptz', nullable: 'NO', default: null },
+      { column: 'user_active_periods.tenantId', type: 'uuid', nullable: 'NO', default: null },
+      { column: 'user_active_periods.userId', type: 'uuid', nullable: 'NO', default: null },
+    ]);
+
+    const [openIndex] = await owner.$queryRaw<{ definition: string }[]>`
+      SELECT pg_get_indexdef(i.indexrelid) AS "definition" FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'user_active_periods_one_open_key'`;
+    expect(openIndex.definition).toBe(
+      'CREATE UNIQUE INDEX user_active_periods_one_open_key ON public.user_active_periods USING btree ("userId") WHERE ("endedAt" IS NULL)',
+    );
+
+    const enums = await owner.$queryRaw<{ labels: string[] }[]>`
+      SELECT array_agg(e.enumlabel ORDER BY e.enumsortorder)::text[] AS "labels"
+      FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid WHERE t.typname = 'AttendanceReviewFlag'`;
+    expect(enums).toEqual([{ labels: ['WORKED_ON_LEAVE', 'WORKED_ON_HOLIDAY', 'WORKED_ON_WEEKOFF'] }]);
+
+    const constraints = await owner.$queryRaw<{ name: string; onDelete: string | null }[]>`
+      SELECT conname AS "name", NULLIF(confdeltype::text, ' ') AS "onDelete" FROM pg_constraint
+      WHERE conname LIKE 'attendance_recompute_requests_%' OR conname LIKE 'user_active_periods_%' OR conname LIKE 'users_deactivated%'
+      ORDER BY conname`;
+    expect(constraints).toEqual([
+      { name: 'attendance_recompute_requests_dates_check', onDelete: null },
+      { name: 'attendance_recompute_requests_pkey', onDelete: null },
+      { name: 'attendance_recompute_requests_reason_check', onDelete: null },
+      { name: 'attendance_recompute_requests_scope_check', onDelete: null },
+      { name: 'attendance_recompute_requests_siteId_fkey', onDelete: 'r' },
+      { name: 'attendance_recompute_requests_tenantId_fkey', onDelete: 'r' },
+      { name: 'attendance_recompute_requests_userId_fkey', onDelete: 'r' },
+      { name: 'user_active_periods_dates_check', onDelete: null },
+      { name: 'user_active_periods_pkey', onDelete: null },
+      { name: 'user_active_periods_tenantId_fkey', onDelete: 'r' },
+      { name: 'user_active_periods_userId_fkey', onDelete: 'r' },
+    ]);
+
+    const tables = await owner.$queryRaw<{ table: string; enabled: boolean; forced: boolean; policies: number; privileges: string[] }[]>`
+      SELECT c.relname AS "table", c.relrowsecurity AS "enabled", c.relforcerowsecurity AS "forced",
+             (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation') AS "policies",
+             ARRAY(SELECT g.privilege_type::text FROM information_schema.role_table_grants g
+                   WHERE g.table_schema = 'public' AND g.table_name = c.relname AND g.grantee = 'app_user'
+                   ORDER BY g.privilege_type) AS "privileges"
+      FROM pg_class c WHERE c.relname IN ('attendance_recompute_requests', 'user_active_periods', 'users', 'audit_logs') AND c.relkind = 'r'
+      ORDER BY c.relname`;
+    expect(tables).toEqual([
+      { table: 'attendance_recompute_requests', enabled: true, forced: true, policies: 1, privileges: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'] },
+      { table: 'audit_logs', enabled: true, forced: true, policies: 1, privileges: ['INSERT', 'SELECT'] },
+      // Periods are opened and closed, never deleted.
+      { table: 'user_active_periods', enabled: true, forced: true, policies: 1, privileges: ['INSERT', 'SELECT', 'UPDATE'] },
+      // The backfill lifts FORCE on users and audit_logs too, and restores it.
+      { table: 'users', enabled: true, forced: true, policies: 1, privileges: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'] },
+    ]);
+  });
+
+  it('rejects an empty or reversed period and a second open period; app_user cannot delete periods and works its own tenant only', async () => {
+    const { tenant, user } = await seedTenantWithPunch(owner);
+    const other = await seedTenantWithPunch(owner);
+    const tenantId = tenant.id;
+    const start = new Date('2030-03-01T09:00:00Z');
+    const period = (data: { startedAt?: Date; endedAt?: Date | null }) =>
+      runInTenant(owner, tenantId, (tx) => tx.userActivePeriod.create({ data: { tenantId, userId: user.id, startedAt: start, ...data } }));
+
+    await expect(period({ endedAt: start })).rejects.toThrow(/user_active_periods_dates_check/);
+    await expect(period({ endedAt: new Date('2030-02-28T09:00:00Z') })).rejects.toThrow(/user_active_periods_dates_check/);
+    await period({ endedAt: new Date('2030-03-02T09:00:00Z') });
+    await period({ startedAt: new Date('2030-03-03T09:00:00Z') });
+    await expect(period({ startedAt: new Date('2030-03-04T09:00:00Z') })).rejects.toThrow(/user_active_periods_one_open_key|Unique constraint/);
+
+    const app = appClient({ poolSize: 1 });
+    try {
+      const open = await runInTenant(app, tenantId, (tx) => tx.userActivePeriod.findFirstOrThrow({ where: { userId: user.id, endedAt: null } }));
+      await runInTenant(app, tenantId, (tx) => tx.userActivePeriod.update({ where: { id: open.id }, data: { endedAt: new Date('2030-03-05T09:00:00Z') } }));
+      await runInTenant(app, tenantId, (tx) => tx.userActivePeriod.create({ data: { tenantId, userId: user.id, startedAt: new Date('2030-03-06T09:00:00Z') } }));
+      await expect(runInTenant(app, tenantId, (tx) => tx.userActivePeriod.delete({ where: { id: open.id } }))).rejects.toThrow(/permission denied/);
+      expect(await runInTenant(app, other.tenant.id, (tx) => tx.userActivePeriod.findMany({ where: { userId: user.id } }))).toEqual([]);
+      await expect(
+        runInTenant(app, other.tenant.id, (tx) => tx.userActivePeriod.create({ data: { tenantId, userId: user.id, startedAt: new Date('2030-04-01T09:00:00Z') } })),
+      ).rejects.toThrow(/row-level security/);
+      expect(await runInTenant(app, tenantId, (tx) => tx.userActivePeriod.count({ where: { userId: user.id } }))).toBe(3);
+    } finally {
+      await app.$disconnect();
+    }
+  });
+
+  it('rejects invalid recompute requests; app_user works its own tenant only', async () => {
+    const { tenant, user } = await seedTenantWithPunch(owner);
+    const other = await seedTenantWithPunch(owner);
+    const tenantId = tenant.id;
+    const inTenant = <T>(fn: (tx: TenantTransaction) => Promise<T>) => runInTenant(owner, tenantId, fn);
+    const site = await inTenant((tx) => tx.site.create({ data: { tenantId, name: 'Request site', timezone: 'Asia/Kolkata' } }));
+    const request = (data: Record<string, unknown>) =>
+      inTenant((tx) =>
+        tx.attendanceRecomputeRequest.create({
+          data: { tenantId, fromDate: new Date('2030-03-01'), toDate: new Date('2030-03-02'), reason: 'holiday.created', ...data },
+        }),
+      );
+
+    await expect(request({ userId: user.id, siteId: site.id })).rejects.toThrow(/attendance_recompute_requests_scope_check/);
+    await expect(request({ fromDate: new Date('2030-03-03') })).rejects.toThrow(/attendance_recompute_requests_dates_check/);
+    await expect(request({ toDate: new Date('2031-04-06') })).rejects.toThrow(/attendance_recompute_requests_dates_check/);
+    await expect(request({ reason: '' })).rejects.toThrow(/attendance_recompute_requests_reason_check/);
+
+    const app = appClient({ poolSize: 1 });
+    try {
+      const mine = await runInTenant(app, tenantId, (tx) =>
+        tx.attendanceRecomputeRequest.create({ data: { tenantId, siteId: site.id, fromDate: new Date('2030-03-01'), toDate: new Date('2030-03-01'), reason: 'test' } }),
+      );
+      await runInTenant(app, tenantId, (tx) => tx.attendanceRecomputeRequest.update({ where: { id: mine.id }, data: { cursorUserId: user.id } }));
+      expect(await runInTenant(app, other.tenant.id, (tx) => tx.attendanceRecomputeRequest.findMany({ where: { id: mine.id } }))).toEqual([]);
+      await expect(
+        runInTenant(app, other.tenant.id, (tx) =>
+          tx.attendanceRecomputeRequest.create({ data: { tenantId, fromDate: new Date('2030-03-01'), toDate: new Date('2030-03-01'), reason: 'test' } }),
+        ),
+      ).rejects.toThrow(/row-level security/);
+      await runInTenant(app, tenantId, (tx) => tx.attendanceRecomputeRequest.delete({ where: { id: mine.id } }));
     } finally {
       await app.$disconnect();
     }

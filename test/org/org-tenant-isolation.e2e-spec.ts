@@ -102,24 +102,20 @@ describe('Org structure tenant isolation', () => {
   });
 
   it("keeps tenant B's rows invisible and unwritable from tenant A's context, and from no context", async () => {
-    const reads = await prisma.withTenant(a.id, (tx) =>
-      Promise.all([
-        tx.legalEntity.findMany({ where: { id: bIds.entity } }),
-        tx.site.findMany({ where: { id: bIds.site } }),
-        tx.department.findMany({ where: { id: bIds.department } }),
-        tx.team.findMany({ where: { id: bIds.team } }),
-      ]),
-    );
+    const reads = await prisma.withTenant(a.id, async (tx) => [
+      await tx.legalEntity.findMany({ where: { id: bIds.entity } }),
+      await tx.site.findMany({ where: { id: bIds.site } }),
+      await tx.department.findMany({ where: { id: bIds.department } }),
+      await tx.team.findMany({ where: { id: bIds.team } }),
+    ]);
     expect(reads).toEqual([[], [], [], []]);
 
-    const updates = await prisma.withTenant(a.id, (tx) =>
-      Promise.all([
-        tx.legalEntity.updateMany({ where: { id: bIds.entity }, data: { deletedAt: new Date() } }),
-        tx.site.updateMany({ where: { id: bIds.site }, data: { name: 'Taken over' } }),
-        tx.department.updateMany({ where: { id: bIds.department }, data: { name: 'Taken over' } }),
-        tx.team.updateMany({ where: { id: bIds.team }, data: { managerId: adminA.user.id } }),
-      ]),
-    );
+    const updates = await prisma.withTenant(a.id, async (tx) => [
+      await tx.legalEntity.updateMany({ where: { id: bIds.entity }, data: { deletedAt: new Date() } }),
+      await tx.site.updateMany({ where: { id: bIds.site }, data: { name: 'Taken over' } }),
+      await tx.department.updateMany({ where: { id: bIds.department }, data: { name: 'Taken over' } }),
+      await tx.team.updateMany({ where: { id: bIds.team }, data: { managerId: adminA.user.id } }),
+    ]);
     expect(updates.map((u) => u.count)).toEqual([0, 0, 0, 0]);
 
     await expect(
@@ -138,13 +134,11 @@ describe('Org structure tenant isolation', () => {
       await app.$disconnect();
     }
 
-    const intact = await prisma.withTenant(b.id, (tx) =>
-      Promise.all([
-        tx.legalEntity.findUniqueOrThrow({ where: { id: bIds.entity } }),
-        tx.site.findUniqueOrThrow({ where: { id: bIds.site } }),
-        tx.team.findUniqueOrThrow({ where: { id: bIds.team } }),
-      ]),
-    );
+    const intact = await prisma.withTenant(b.id, async (tx) => [
+      await tx.legalEntity.findUniqueOrThrow({ where: { id: bIds.entity } }),
+      await tx.site.findUniqueOrThrow({ where: { id: bIds.site } }),
+      await tx.team.findUniqueOrThrow({ where: { id: bIds.team } }),
+    ] as const);
     expect(intact[0].deletedAt).toBeNull();
     expect(intact[1].name).not.toBe('Taken over');
     expect(intact[2].managerId).toBeNull();

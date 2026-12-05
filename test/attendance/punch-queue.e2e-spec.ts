@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { ATTENDANCE_RECOMPUTE_QUEUE, type RecomputeJob } from '../../src/attendance/attendance-day.service.js';
+import { ATTENDANCE_RECOMPUTE_QUEUE, AttendanceDayService, type RecomputeJob } from '../../src/attendance/attendance-day.service.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { runInTenant } from '../../src/prisma/prisma.service.js';
 import { ownerClient } from '../database/helpers.js';
@@ -73,5 +73,21 @@ describe('Punch recompute queue', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('stores the missed day from database state while Redis is still down: the sweep reads punches, not the queue', async () => {
+    const { user, cookie } = await employee();
+    const body = bodyOf<{ punch: { id: string; workDate: string } }>(await punch(outage, cookie).expect(201));
+    const stored = () =>
+      runInTenant(owner, tenant.id, (tx) => tx.attendanceDay.findMany({ where: { userId: user.id }, select: { workDate: true, punchCount: true, status: true } }));
+    expect(await stored()).toEqual([]);
+
+    // No shift assignment, so no recompute request: only the stale-day query can find it.
+    const report = await outage.app.get(AttendanceDayService).sweepTenant(tenant.id);
+    expect(report.stale).toBeGreaterThanOrEqual(1);
+    expect(await stored()).toEqual([{ workDate: new Date(`${body.punch.workDate}T00:00:00Z`), punchCount: 1, status: 'INCOMPLETE' }]);
+
+    const again = await outage.app.get(AttendanceDayService).sweepTenant(tenant.id);
+    expect(again.stale).toBe(0);
   });
 });

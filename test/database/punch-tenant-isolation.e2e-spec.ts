@@ -28,9 +28,10 @@ describe('Punch tenant isolation', () => {
   });
 
   it("does not let tenant B read tenant A's punch", async () => {
-    const [all, byId] = await prisma.withTenant(b.tenant.id, (tx) =>
-      Promise.all([tx.punch.findMany(), tx.punch.findUnique({ where: { id: a.punch.id } })]),
-    );
+    const [all, byId] = await prisma.withTenant(b.tenant.id, async (tx) => [
+      await tx.punch.findMany(),
+      await tx.punch.findUnique({ where: { id: a.punch.id } }),
+    ] as const);
     expect(all.map((p) => p.id)).toEqual([b.punch.id]);
     expect(byId).toBeNull();
   });
