@@ -23,13 +23,16 @@ import { PunchRepository } from './punch.repository.js';
 import { PunchService } from './punch.service.js';
 import { RecomputeRequests } from './recompute-requests.service.js';
 import { RecomputeRepository } from './recompute.repository.js';
+import { RegularizationController } from './regularization.controller.js';
+import { RegularizationRepository } from './regularization.repository.js';
+import { RegularizationService } from './regularization.service.js';
 import { createSelfieStorage, SelfieStorage } from './selfie-storage.js';
 import { ShiftAssignmentsService } from './shift-assignments.service.js';
 import { ShiftsService } from './shifts.service.js';
 
 /**
  * Attendance (PROJECT_SPEC.md Section 8.3): configuration (policies, geofences, shifts, assignments,
- * holidays) and punching. Day recomputes run in the worker.
+ * holidays), punching, and regularization. Day recomputes run in the worker.
  */
 @Module({
   imports: [AuthModule, RbacModule, BullModule.registerQueue({ name: ATTENDANCE_RECOMPUTE_QUEUE })],
@@ -41,6 +44,7 @@ import { ShiftsService } from './shifts.service.js';
     ShiftAssignmentsController,
     HolidaysController,
     PunchController,
+    RegularizationController,
   ],
   providers: [
     AttendanceRepository,
@@ -54,6 +58,8 @@ import { ShiftsService } from './shifts.service.js';
     AttendanceDayService,
     RecomputeRequests,
     PunchService,
+    RegularizationRepository,
+    RegularizationService,
     { provide: RecomputeDispatcher, useClass: QueueRecomputeDispatcher },
     { provide: SelfieStorage, inject: [ENV, SECRETS], useFactory: (env: Env, secrets: Secrets) => createSelfieStorage(env, secrets) },
   ],

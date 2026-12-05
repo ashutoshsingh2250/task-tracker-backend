@@ -41,7 +41,7 @@ export const MAX_BULK_ASSIGNMENT_USERS = 500;
 /** Optional; null is allowed and means "remove the override" or "clear the value". */
 const nullable = ValidateIf((_object, value) => value !== null && value !== undefined);
 
-function IsCalendarDate(): PropertyDecorator {
+export function IsCalendarDate(): PropertyDecorator {
   return ValidateBy({
     name: 'isCalendarDate',
     validator: {

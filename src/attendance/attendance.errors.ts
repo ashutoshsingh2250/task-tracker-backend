@@ -127,6 +127,125 @@ export class SelfieStorageUnavailableError extends DomainError {
   }
 }
 
+export class RegularizationDateInFutureError extends DomainError {
+  constructor() {
+    super({ status: 422, code: 'regularization-date-in-future', title: 'This date has not happened yet', detail: 'Choose today or an earlier date.' });
+  }
+}
+
+export class RegularizationWindowClosedError extends DomainError {
+  constructor(windowDays: number) {
+    super({
+      status: 422,
+      code: 'regularization-window-closed',
+      title: 'This date is outside the regularization window',
+      detail: `Corrections can be requested for the last ${windowDays} ${windowDays === 1 ? 'day' : 'days'}. Ask your manager or HR about older dates.`,
+      extensions: { windowDays },
+    });
+  }
+}
+
+export class NoShiftAssignmentError extends DomainError {
+  constructor() {
+    super({ status: 422, code: 'no-shift-assignment', title: 'You have no shift on this date', detail: 'Ask your manager or HR to assign a shift first.' });
+  }
+}
+
+export class NotActiveOnDateError extends DomainError {
+  constructor() {
+    super({ status: 422, code: 'not-active-on-date', title: 'You were not active on this date', detail: 'Corrections are only for dates you were employed and active.' });
+  }
+}
+
+export class RegularizationTimesInvalidError extends DomainError {
+  constructor(detail: string) {
+    super({ status: 422, code: 'regularization-times-invalid', title: 'The proposed times do not fit this date', detail });
+  }
+}
+
+export class CorrectionTypeMismatchError extends DomainError {
+  constructor(correctionType: string) {
+    super({
+      status: 422,
+      code: 'correction-type-mismatch',
+      title: "The correction type does not match the day's punches",
+      detail: 'Check which punches the day has and choose the type that describes the correction.',
+      extensions: { correctionType },
+    });
+  }
+}
+
+export class RegularizationRequestOpenError extends DomainError {
+  constructor() {
+    super({
+      status: 409,
+      code: 'regularization-request-open',
+      title: 'You already have an open request for this date',
+      detail: 'Wait for a decision, or cancel it and request again.',
+    });
+  }
+}
+
+export class TooManyOpenRequestsError extends DomainError {
+  constructor(limit: number) {
+    super({
+      status: 409,
+      code: 'too-many-open-requests',
+      title: 'You have the most open requests allowed',
+      detail: `You can have at most ${limit} open requests. Wait for decisions, or cancel some.`,
+      extensions: { limit },
+    });
+  }
+}
+
+export class DailyRequestLimitError extends DomainError {
+  constructor(limit: number, retryAfterSeconds: number) {
+    super({
+      status: 429,
+      code: 'regularization-daily-limit',
+      title: 'You have made the most requests allowed today',
+      detail: `You can make at most ${limit} requests a day. Try again tomorrow.`,
+      extensions: { limit },
+      headers: { 'Retry-After': String(Math.max(1, retryAfterSeconds)) },
+    });
+  }
+}
+
+/** Checked again at approval: the requester must still qualify for the date. */
+export class RequesterNotEligibleError extends DomainError {
+  constructor(reason: 'not-active-on-date' | 'no-shift-assignment') {
+    super({
+      status: 409,
+      code: 'requester-not-eligible',
+      title: 'This request can no longer be approved',
+      detail:
+        reason === 'not-active-on-date'
+          ? 'The requester is no longer active on this date. Reject the request instead.'
+          : 'The requester no longer has a shift on this date. Reject the request instead.',
+      extensions: { reason },
+    });
+  }
+}
+
+export class RegularizationRequestClosedError extends DomainError {
+  constructor(status: string) {
+    super({
+      status: 409,
+      code: 'regularization-request-closed',
+      title: 'This request is no longer pending',
+      detail: 'It was already approved, rejected, or cancelled.',
+      extensions: { status },
+    });
+  }
+}
+
+/** Nobody decides their own request, at any scope (docs/DECISIONS.md, "No self-approval"). */
+export class SelfApprovalError extends DomainError {
+  constructor() {
+    super({ status: 403, code: 'self-approval-forbidden', title: 'You cannot decide your own request', detail: 'Another approver in scope decides it.' });
+  }
+}
+
 export class HolidayExistsError extends DomainError {
   constructor() {
     super({
