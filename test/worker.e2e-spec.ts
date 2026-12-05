@@ -1,11 +1,15 @@
 import { Test, type TestingModule } from '@nestjs/testing';
+import type { Job } from 'bullmq';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AttendanceDayService, type RecomputeJob } from '../src/attendance/attendance-day.service.js';
+import { AttendanceRecomputeProcessor, RecomputeSweepScheduler } from '../src/attendance/attendance-recompute.processor.js';
+import { runInTenant } from '../src/prisma/prisma.service.js';
 import { SECURITY_NOTICE_SENDER, SecurityNoticeService } from '../src/auth/notice/security-notice.js';
 import { OtpDeliveryService } from '../src/auth/otp/otp-delivery.js';
 import type { PrismaClient } from '../src/generated/prisma/client.js';
 import { WorkerModule } from '../src/worker.module.js';
 import { ownerClient } from './database/helpers.js';
-import { seedTenant, seedUser } from './support/auth-fixtures.js';
+import { auditActions, seedTenant, seedUser } from './support/auth-fixtures.js';
 import { InvitationInbox, NoticeInbox, TEST_ORIGIN, testEnv, testSecrets } from './support/test-app.js';
 import {
   INVITATION_CONCURRENCY,
@@ -72,6 +76,51 @@ describe('Worker module', () => {
       limiter: { max: INVITATION_RATE_MAX, duration: INVITATION_RATE_WINDOW_MS },
     });
     expect(INVITATION_CONCURRENCY).toBeLessThanOrEqual(10);
+  });
+
+  it('recomputes an attendance day from its punches, storing it once and auditing it as the system', async () => {
+    const tenant = await seedTenant(owner);
+    const user = await seedUser(owner, tenant.id);
+    const workDate = '2026-12-01';
+    const at = (time: string) => new Date(`${workDate}T${time}+05:30`);
+    await runInTenant(owner, tenant.id, (tx) =>
+      tx.punch.createMany({
+        data: (
+          [
+            ['IN', at('09:00:00')],
+            ['OUT', at('17:30:00')],
+          ] as const
+        ).map(([type, serverTime]) => ({
+          tenantId: tenant.id,
+          userId: user.id,
+          type,
+          serverTime,
+          lat: '18.520400',
+          lng: '73.856700',
+          withinGeofence: true,
+          status: 'ACCEPTED' as const,
+          source: 'WEB' as const,
+          workDate: new Date(`${workDate}T00:00:00Z`),
+        })),
+      }),
+    );
+    const processor = moduleRef.get(AttendanceRecomputeProcessor);
+    const job = { name: 'recompute', data: { tenantId: tenant.id, userId: user.id, workDate } } as Job<RecomputeJob>;
+    await processor.process(job);
+    await processor.process(job);
+
+    const days = await runInTenant(owner, tenant.id, (tx) => tx.attendanceDay.findMany({ where: { userId: user.id } }));
+    expect(days).toHaveLength(1);
+    expect(days[0]).toMatchObject({ status: 'PRESENT', workedMinutes: 510, punchCount: 2, shiftId: null, firstIn: at('09:00:00') });
+    const audits = await auditActions(owner, tenant.id, days[0].id);
+    expect(audits.map((a) => [a.action, a.actorType, a.actorId])).toEqual([['attendance_day.computed', 'SYSTEM', null]]);
+  });
+
+  it('runs the recompute sweep as a job, and schedules it', () => {
+    expect(moduleRef.get(AttendanceDayService)).toBeInstanceOf(AttendanceDayService);
+    expect(moduleRef.get(RecomputeSweepScheduler)).toBeInstanceOf(RecomputeSweepScheduler);
+    const options = Reflect.getMetadata('bullmq:worker_metadata', AttendanceRecomputeProcessor) as { concurrency: number };
+    expect(options).toEqual({ concurrency: 5 });
   });
 
   it('sends a security notice to the address and language stored for the user', async () => {

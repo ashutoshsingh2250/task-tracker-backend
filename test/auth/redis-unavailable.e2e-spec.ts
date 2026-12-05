@@ -1,23 +1,11 @@
 import { Logger } from '@nestjs/common';
-import { createServer } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { runInTenant } from '../../src/prisma/prisma.service.js';
 import { ownerClient } from '../database/helpers.js';
 import { auditActions, seedTenant, seedUser, TEST_PASSWORD } from '../support/auth-fixtures.js';
+import { closedPort } from '../support/closed-port.js';
 import { apiGet, apiPost, createTestApp, problemOf, sessionCookieFrom, type TestApp, testSecrets } from '../support/test-app.js';
-
-/** A local port with nothing listening, so every connection is refused. */
-async function closedPort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  if (typeof address !== 'object' || address === null) {
-    throw new Error('No port');
-  }
-  return address.port;
-}
 
 describe('While Redis is unreachable', () => {
   // Same secrets in both apps, so a session created while Redis was up is valid in the outage app.

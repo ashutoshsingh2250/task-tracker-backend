@@ -6,6 +6,8 @@ import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { expect, inject } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
+import { RecomputeDispatcher, type RecomputeJob } from '../../src/attendance/attendance-day.service.js';
+import { SelfieStorage, type StoredObject } from '../../src/attendance/selfie-storage.js';
 import { AuthRepository } from '../../src/auth/auth.repository.js';
 import { KeyedHasher } from '../../src/auth/keyed-hash.js';
 import type { SecurityNoticeMessage } from '../../src/auth/notice/security-notice-messages.js';
@@ -145,6 +147,38 @@ class InlineOtpDispatcher extends OtpDispatcher {
   }
 }
 
+/** Records recompute jobs as they would be queued. Set failure to make dispatch throw, as it does while Redis is down. */
+export class RecomputeRecorder extends RecomputeDispatcher {
+  readonly jobs: RecomputeJob[] = [];
+  failure: Error | null = null;
+
+  dispatch(job: RecomputeJob): Promise<void> {
+    if (this.failure) {
+      return Promise.reject(this.failure);
+    }
+    this.jobs.push(structuredClone(job));
+    return Promise.resolve();
+  }
+}
+
+/** Selfie storage in memory: put stands in for the device's upload to the presigned URL. */
+export class MemorySelfieStorage extends SelfieStorage {
+  available = true;
+  readonly objects = new Map<string, StoredObject>();
+
+  presignUpload(key: string): Promise<string> {
+    return Promise.resolve(`https://storage.example.test/selfies?key=${encodeURIComponent(key)}&signature=test`);
+  }
+
+  head(key: string): Promise<StoredObject | null> {
+    return Promise.resolve(this.objects.get(key) ?? null);
+  }
+
+  put(key: string, object: StoredObject = { size: 50_000, contentType: 'image/jpeg' }): void {
+    this.objects.set(key, object);
+  }
+}
+
 export interface TestAppOptions {
   /** Turns off the per-account and per-IP attempt limits, for tests that need more than 5 failures. */
   attemptLimits?: boolean;
@@ -156,6 +190,8 @@ export interface TestAppOptions {
   secrets?: Secrets;
   /** Send OTP and invitation emails over SMTP to the local Mailpit, as the worker does, instead of the inboxes. */
   smtp?: boolean;
+  /** Queue attendance recomputes in BullMQ, as production does, instead of recording them. */
+  realRecompute?: boolean;
 }
 
 export interface TestApp {
@@ -167,6 +203,8 @@ export interface TestApp {
   invitations: InvitationInbox;
   /** Every invitation job as it would be queued, to check that payloads carry ids only. */
   invitationJobs: InvitationJob[];
+  recompute: RecomputeRecorder;
+  selfies: MemorySelfieStorage;
   secrets: Secrets;
   close(): Promise<void>;
 }
@@ -214,6 +252,12 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
       factory: (prisma: PrismaService, repo: UsersRepository) =>
         new InlineInvitationDispatcher(new InvitationService(prisma, repo, clock, env, invitationSender), invitationJobs),
     });
+  const recompute = new RecomputeRecorder();
+  const selfies = new MemorySelfieStorage();
+  builder.overrideProvider(SelfieStorage).useValue(selfies);
+  if (!options.realRecompute) {
+    builder.overrideProvider(RecomputeDispatcher).useValue(recompute);
+  }
   if (options.attemptLimits === false) {
     builder.overrideProvider(AttemptLimiter).useValue({ consume: () => Promise.resolve(), refund: () => Promise.resolve() });
   }
@@ -229,6 +273,8 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     notices,
     invitations,
     invitationJobs,
+    recompute,
+    selfies,
     secrets,
     close: async () => {
       await app.close();

@@ -77,8 +77,20 @@ export default async function setup(project: TestProject): Promise<() => Promise
   const database = `tasktracker_test_${randomBytes(6).toString('hex')}`;
   const urls = { owner: withDatabase(ownerUrl, database), app: withDatabase(appUrl, database) };
   const admin = createPrismaClient(ownerUrl, { poolSize: 1 });
+  // The owner role cannot terminate app_user's backends, so FORCE fails while a closed pool's connection is
+  // still going away on the server. Wait for those to finish rather than fail the run.
   const teardown = async () => {
-    await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+        break;
+      } catch (error) {
+        if (attempt >= 20 || !String(error).includes('permission denied to terminate process')) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
     await admin.$disconnect();
   };
 

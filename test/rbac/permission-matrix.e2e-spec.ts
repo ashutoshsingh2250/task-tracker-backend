@@ -28,6 +28,7 @@ const EXPECTED_HOLDERS: Record<string, Subject[]> = {
   'org:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER'],
   'org:write': ['TENANT_ADMIN', 'HR_ADMIN'],
   'attendance:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER', 'EMPLOYEE'],
+  'attendance:write': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'EMPLOYEE'],
   'attendance:configure': ['TENANT_ADMIN', 'HR_ADMIN'],
   'geofences:write': ['TENANT_ADMIN', 'SITE_ADMIN'],
   'settings:write': ['TENANT_ADMIN'],
@@ -105,6 +106,14 @@ describe('Permission matrix: every system role against every route', () => {
         'DELETE /holidays/:holidayId attendance:configure',
       ].sort(),
     );
+  });
+
+  it('guards the punch routes with attendance:write, which the session user can only use for themselves', () => {
+    const punchRoutes = routes
+      .filter((route) => route.path.startsWith('/attendance/'))
+      .map((route) => `${route.method.toUpperCase()} ${route.path} ${route.access.kind === 'permission' ? route.access.permissions.join('+') : route.access.kind}`)
+      .sort();
+    expect(punchRoutes).toEqual(['POST /attendance/punch attendance:write', 'POST /attendance/selfie-uploads attendance:write']);
   });
 
   it('guards the user admin routes with users:read and users:write, and leaves the self-service ones to any signed-in user', () => {
