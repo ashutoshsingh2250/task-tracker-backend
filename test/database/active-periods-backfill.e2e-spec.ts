@@ -1,59 +1,24 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient, UserStatus } from '../../src/generated/prisma/client.js';
 import { createPrismaClient, runInTenant } from '../../src/prisma/prisma.service.js';
 import { createTenant } from '../../src/tenants/create-tenant.js';
 import { ownerClient } from './helpers.js';
+import { deployTo as deploy, migrationSection, migrationStatements, scratchUrl } from './migration-scratch.js';
 
 const MIGRATION_NAME = '20261205230000_attendance_day_finalization';
 const MIGRATION = `prisma/migrations/${MIGRATION_NAME}/migration.sql`;
 const PROTECTED_TABLES = "relname IN ('users', 'audit_logs', 'user_active_periods') AND relkind = 'r'";
 
-/** The text between `-- BEGIN <name>` and `-- END <name>` in the migration. */
-function section(name: string): string {
-  const sql = readFileSync(MIGRATION, 'utf8');
-  const start = sql.indexOf(`-- BEGIN ${name}`);
-  const end = sql.indexOf(`-- END ${name}`);
-  expect(start).toBeGreaterThan(-1);
-  expect(end).toBeGreaterThan(start);
-  return sql.slice(start, end);
-}
-
-/** The backfill section, as separate statements (Prisma runs one statement per call). */
-function backfillStatements(): string[] {
-  return section('user_active_periods backfill')
-    .split('\n')
-    .filter((line) => !line.trimStart().startsWith('--'))
-    .join('\n')
-    .split(/;\s*$/m)
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
-}
+const backfillStatements = () => migrationStatements(MIGRATION, 'user_active_periods backfill');
 
 /** The row security check, one DO statement. */
-const rowSecurityCheck = () => section('row security check').trim();
+const rowSecurityCheck = () => migrationSection(MIGRATION, 'row security check').trim();
 
 const at = (date: string) => new Date(`${date}T10:00:00Z`);
-
-function scratchUrl(database: string): string {
-  const url = new URL(inject('databaseUrls').owner);
-  url.pathname = `/${database}`;
-  return url.toString();
-}
-
-/** `prisma migrate deploy` into the database, optionally with another Prisma config file. */
-function deploy(database: string, config?: string): void {
-  const prismaCli = createRequire(import.meta.url).resolve('prisma/build/index.js');
-  execFileSync(process.execPath, [prismaCli, 'migrate', 'deploy', ...(config ? ['--config', config] : [])], {
-    env: { ...process.env, MIGRATION_DATABASE_URL: scratchUrl(database) },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-}
 
 /**
  * The user_active_periods backfill and row security check in migration attendance_day_finalization, in

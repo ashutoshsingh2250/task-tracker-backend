@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AttendanceDayService } from '../../src/attendance/attendance-day.service.js';
-import { addDays, zonedInstant } from '../../src/common/timezone.js';
+import { addDays, localDate, zonedInstant } from '../../src/common/timezone.js';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { runInTenant } from '../../src/prisma/prisma.service.js';
 import { ownerClient } from '../database/helpers.js';
@@ -109,9 +109,17 @@ describe('Punch', () => {
 
   describe('a successful punch', () => {
     it('checks in and out inside the fence, returning the punch and the day, and queues the recompute', async () => {
+      // Check in at 09:00 site time, so the check-out 9 hours later is on the same work date whatever time the run starts.
+      const now = t.clock.now();
+      let nine = zonedInstant(localDate(now, 'Asia/Kolkata'), 9 * 60, 'Asia/Kolkata');
+      if (nine <= now) {
+        nine = zonedInstant(addDays(localDate(now, 'Asia/Kolkata'), 1), 9 * 60, 'Asia/Kolkata');
+      }
+      t.clock.advance(nine.getTime() - now.getTime());
+      const today = localDate(t.clock.now(), 'Asia/Kolkata');
       const { user, cookie } = await employee();
       const shift = await createShiftViaApi(t.server, admin, { startTime: '09:00', endTime: '18:00', breakMinutes: 60 });
-      await apiPost(t.server, '/shift-assignments').set('Cookie', admin).send({ userId: user.id, shiftId: shift, effectiveFrom: daysFromToday(0) }).expect(201);
+      await apiPost(t.server, '/shift-assignments').set('Cookie', admin).send({ userId: user.id, shiftId: shift, effectiveFrom: today }).expect(201);
 
       const checkIn = bodyOf<PunchBody>(await punch(cookie).expect(201));
       expect(checkIn.replayed).toBe(false);
@@ -124,11 +132,11 @@ describe('Punch', () => {
         withinGeofence: true,
         distanceM: 0,
         siteId: site,
-        workDate: daysFromToday(0),
+        workDate: today,
         selfieKey: null,
       });
       expect(checkIn.punch.serverTime).toBe(t.clock.now().toISOString());
-      expect(checkIn.day).toMatchObject({ workDate: daysFromToday(0), status: 'INCOMPLETE', firstIn: checkIn.punch.serverTime, lastOut: null });
+      expect(checkIn.day).toMatchObject({ workDate: today, status: 'INCOMPLETE', firstIn: checkIn.punch.serverTime, lastOut: null });
       expect(checkIn.day.shift).toMatchObject({ shiftId: shift, startTime: '09:00', endTime: '18:00', breakMinutes: 60 });
 
       t.clock.advance(9 * 60 * MINUTE);

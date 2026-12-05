@@ -103,9 +103,20 @@ describe('Migrations on a fresh database', () => {
 
     // Active periods are opened and closed, never deleted.
     expect(byTable.user_active_periods).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    // Regularization requests are cancelled, never deleted.
+    expect(byTable.regularization_requests).toEqual(['INSERT', 'SELECT', 'UPDATE']);
 
     const fullAccess = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
-    const restricted = new Set(['audit_logs', 'punches', 'tenants', 'otp_codes', 'user_imports', 'user_active_periods', '_prisma_migrations']);
+    const restricted = new Set([
+      'audit_logs',
+      'punches',
+      'tenants',
+      'otp_codes',
+      'user_imports',
+      'user_active_periods',
+      'regularization_requests',
+      '_prisma_migrations',
+    ]);
     const wrong = grants
       .filter((g) => !restricted.has(g.table) && JSON.stringify(g.privileges) !== JSON.stringify(fullAccess))
       .map((g) => `${g.table}: ${g.privileges.join(', ') || 'none'}`);
@@ -598,6 +609,148 @@ describe('Migrations on a fresh database', () => {
         runInTenant(app, other.tenant.id, (tx) => tx.userActivePeriod.create({ data: { tenantId, userId: user.id, startedAt: new Date('2030-04-01T09:00:00Z') } })),
       ).rejects.toThrow(/row-level security/);
       expect(await runInTenant(app, tenantId, (tx) => tx.userActivePeriod.count({ where: { userId: user.id } }))).toBe(3);
+    } finally {
+      await app.$disconnect();
+    }
+  });
+
+  it('adds regularization requests and punches without a position (migration regularization_requests)', async () => {
+    const columns = await owner.$queryRaw<{ column: string; type: string; nullable: string; default: string | null }[]>`
+      SELECT table_name || '.' || column_name AS "column", udt_name AS "type", is_nullable AS "nullable", column_default AS "default"
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND ((table_name = 'punches' AND column_name IN ('occurredAt', 'regularizationRequestId', 'lat', 'lng', 'withinGeofence'))
+          OR (table_name = 'regularization_requests' AND column_name IN ('correctionType', 'proposedIn', 'proposedOut', 'punchType', 'requestedTime')))
+      ORDER BY 1`;
+    expect(columns).toEqual([
+      { column: 'punches.lat', type: 'numeric', nullable: 'YES', default: null },
+      { column: 'punches.lng', type: 'numeric', nullable: 'YES', default: null },
+      { column: 'punches.occurredAt', type: 'timestamptz', nullable: 'NO', default: 'CURRENT_TIMESTAMP' },
+      { column: 'punches.regularizationRequestId', type: 'uuid', nullable: 'YES', default: null },
+      { column: 'punches.withinGeofence', type: 'bool', nullable: 'YES', default: null },
+      { column: 'regularization_requests.correctionType', type: 'RegularizationCorrectionType', nullable: 'NO', default: null },
+      { column: 'regularization_requests.proposedIn', type: 'timestamptz', nullable: 'NO', default: null },
+      { column: 'regularization_requests.proposedOut', type: 'timestamptz', nullable: 'NO', default: null },
+      // Deprecated, nullable until a later release drops them.
+      { column: 'regularization_requests.punchType', type: 'PunchType', nullable: 'YES', default: null },
+      { column: 'regularization_requests.requestedTime', type: 'timestamptz', nullable: 'YES', default: null },
+    ]);
+
+    const constraints = await owner.$queryRaw<{ name: string; onDelete: string | null }[]>`
+      SELECT conname AS "name", NULLIF(confdeltype::text, ' ') AS "onDelete" FROM pg_constraint
+      WHERE conname IN ('punches_occurred_at_check', 'punches_source_check', 'punches_regularizationRequestId_fkey')
+         OR (conrelid = 'regularization_requests'::regclass AND contype = 'c')
+      ORDER BY conname`;
+    expect(constraints).toEqual([
+      { name: 'punches_occurred_at_check', onDelete: null },
+      { name: 'punches_regularizationRequestId_fkey', onDelete: 'r' },
+      { name: 'punches_source_check', onDelete: null },
+      { name: 'regularization_requests_decision_check', onDelete: null },
+      { name: 'regularization_requests_not_self_reviewed_check', onDelete: null },
+      { name: 'regularization_requests_reason_check', onDelete: null },
+      { name: 'regularization_requests_times_check', onDelete: null },
+    ]);
+
+    const [openIndex] = await owner.$queryRaw<{ definition: string }[]>`
+      SELECT pg_get_indexdef(i.indexrelid) AS "definition" FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'regularization_requests_one_open_key'`;
+    expect(openIndex.definition).toBe(
+      `CREATE UNIQUE INDEX regularization_requests_one_open_key ON public.regularization_requests USING btree ("userId", "workDate") WHERE (status = 'PENDING'::"ApprovalStatus")`,
+    );
+
+    const [trigger] = await owner.$queryRaw<{ name: string; timing: string; fn: string; publicCanRun: boolean; securityDefiner: boolean }[]>`
+      SELECT tg.tgname AS "name", CASE WHEN tg.tgtype & 2 = 2 THEN 'BEFORE' ELSE 'AFTER' END AS "timing", p.proname AS "fn",
+             EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                     WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS "publicCanRun",
+             p.prosecdef AS "securityDefiner"
+      FROM pg_trigger tg JOIN pg_proc p ON p.oid = tg.tgfoid
+      WHERE tg.tgrelid = 'punches'::regclass AND NOT tg.tgisinternal`;
+    expect(trigger).toEqual({ name: 'punches_set_occurred_at', timing: 'BEFORE', fn: 'punches_set_occurred_at', publicCanRun: false, securityDefiner: false });
+
+    const enums = await owner.$queryRaw<{ labels: string[] }[]>`
+      SELECT array_agg(e.enumlabel ORDER BY e.enumsortorder)::text[] AS "labels"
+      FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid WHERE t.typname = 'RegularizationCorrectionType'`;
+    expect(enums).toEqual([{ labels: ['MISSED_IN', 'MISSED_OUT', 'WRONG_TIMES', 'MISSED_BOTH'] }]);
+
+    const tables = await owner.$queryRaw<{ table: string; enabled: boolean; forced: boolean; policies: number }[]>`
+      SELECT c.relname AS "table", c.relrowsecurity AS "enabled", c.relforcerowsecurity AS "forced",
+             (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation') AS "policies"
+      FROM pg_class c WHERE c.relname IN ('punches', 'regularization_requests') AND c.relkind = 'r'
+      ORDER BY c.relname`;
+    // The occurredAt backfill lifts FORCE on punches and restores it.
+    expect(tables).toEqual([
+      { table: 'punches', enabled: true, forced: true, policies: 1 },
+      { table: 'regularization_requests', enabled: true, forced: true, policies: 1 },
+    ]);
+  });
+
+  it('rejects invalid regularization requests and punches; app_user cannot delete a request and works its own tenant only', async () => {
+    const { tenant, user, punch } = await seedTenantWithPunch(owner);
+    const other = await seedTenantWithPunch(owner);
+    const tenantId = tenant.id;
+    const inTenant = <T>(fn: (tx: TenantTransaction) => Promise<T>) => runInTenant(owner, tenantId, fn);
+    const valid = {
+      tenantId,
+      userId: user.id,
+      workDate: new Date('2030-05-06'),
+      correctionType: 'MISSED_BOTH' as const,
+      proposedIn: new Date('2030-05-06T03:30:00Z'),
+      proposedOut: new Date('2030-05-06T12:30:00Z'),
+      reason: 'Forgot to punch at the gate',
+    };
+    const request = (data: Record<string, unknown>) => inTenant((tx) => tx.regularizationRequest.create({ data: { ...valid, ...data } }));
+
+    await expect(request({ reason: 'Too short' })).rejects.toThrow(/regularization_requests_reason_check/);
+    await expect(request({ reason: `   ${'x'.repeat(8)}   ` })).rejects.toThrow(/regularization_requests_reason_check/);
+    await expect(request({ reason: 'x'.repeat(501) })).rejects.toThrow(/regularization_requests_reason_check/);
+    await expect(request({ proposedOut: valid.proposedIn })).rejects.toThrow(/regularization_requests_times_check/);
+    await expect(request({ proposedOut: new Date('2030-05-07T03:30:00Z') })).rejects.toThrow(/regularization_requests_times_check/);
+    await expect(request({ status: 'APPROVED' })).rejects.toThrow(/regularization_requests_decision_check/);
+    await expect(request({ status: 'REJECTED', reviewedAt: new Date(), reviewNote: 'no' })).rejects.toThrow(/regularization_requests_decision_check/);
+    await expect(request({ status: 'CANCELLED', reviewedAt: new Date() })).rejects.toThrow(/regularization_requests_decision_check/);
+    await expect(request({ status: 'APPROVED', reviewedAt: new Date(), reviewNote: 'x'.repeat(501) })).rejects.toThrow(/regularization_requests_decision_check/);
+    await expect(request({ status: 'APPROVED', reviewedAt: new Date(), reviewerId: user.id })).rejects.toThrow(/regularization_requests_not_self_reviewed_check/);
+    const open = await request({});
+    await expect(request({})).rejects.toThrow(/regularization_requests_one_open_key|Unique constraint/);
+    await request({ status: 'CANCELLED' });
+
+    const regularization = { tenantId, userId: user.id, type: 'IN' as const, status: 'ACCEPTED' as const, source: 'REGULARIZATION' as const, workDate: valid.workDate };
+    const occurredAt = new Date('2030-05-06T03:30:00Z');
+    const insert = (data: Record<string, unknown>) => inTenant((tx) => tx.punch.create({ data: { ...regularization, occurredAt, ...data } }));
+    const saved = await insert({ regularizationRequestId: open.id });
+    expect(saved.occurredAt).toEqual(occurredAt);
+    expect(saved.lat).toBeNull();
+    await expect(insert({})).rejects.toThrow(/punches_source_check/);
+    await expect(insert({ regularizationRequestId: open.id, lat: '18.520400', lng: '73.856700', withinGeofence: true })).rejects.toThrow(/punches_source_check/);
+    await expect(insert({ regularizationRequestId: open.id, status: 'FLAGGED', flags: ['LOW_ACCURACY'] })).rejects.toThrow(/punches_source_check/);
+    await expect(insert({ regularizationRequestId: open.id, workDate: null })).rejects.toThrow(/punches_source_check/);
+    await expect(insert({ regularizationRequestId: open.id, deviceId: 'phone-1' })).rejects.toThrow(/punches_source_check/);
+
+    const device = { tenantId, userId: user.id, type: 'IN' as const, status: 'ACCEPTED' as const, source: 'WEB' as const };
+    await expect(inTenant((tx) => tx.punch.create({ data: { ...device, withinGeofence: true } }))).rejects.toThrow(/punches_source_check/);
+    await expect(inTenant((tx) => tx.punch.create({ data: { ...device, lat: '18.520400', withinGeofence: true } }))).rejects.toThrow(/punches_source_check/);
+    await expect(inTenant((tx) => tx.punch.create({ data: { ...device, lat: '18.520400', lng: '73.856700' } }))).rejects.toThrow(/punches_source_check/);
+    await expect(
+      inTenant((tx) => tx.punch.create({ data: { ...device, lat: '18.520400', lng: '73.856700', withinGeofence: true, regularizationRequestId: open.id } })),
+    ).rejects.toThrow(/punches_source_check/);
+    // A device punch happened when the server received it, whatever the insert says.
+    const serverTime = new Date('2030-05-06T04:00:00Z');
+    const fromDevice = await inTenant((tx) =>
+      tx.punch.create({ data: { ...device, lat: '18.520400', lng: '73.856700', withinGeofence: true, serverTime, occurredAt: new Date('2030-05-06T01:00:00Z') } }),
+    );
+    expect(fromDevice.occurredAt).toEqual(serverTime);
+    expect((await inTenant((tx) => tx.punch.findUniqueOrThrow({ where: { id: punch.id } }))).occurredAt).toEqual(punch.serverTime);
+
+    const app = appClient({ poolSize: 1 });
+    try {
+      await runInTenant(app, tenantId, (tx) => tx.regularizationRequest.update({ where: { id: open.id }, data: { status: 'CANCELLED' } }));
+      await expect(runInTenant(app, tenantId, (tx) => tx.regularizationRequest.delete({ where: { id: open.id } }))).rejects.toThrow(/permission denied/);
+      // Punches stay insert-only for the app, regularization punches included.
+      await expect(runInTenant(app, tenantId, (tx) => tx.punch.update({ where: { id: saved.id }, data: { occurredAt: new Date() } }))).rejects.toThrow(/permission denied/);
+      expect(await runInTenant(app, other.tenant.id, (tx) => tx.regularizationRequest.findMany({ where: { id: open.id } }))).toEqual([]);
+      await expect(
+        runInTenant(app, other.tenant.id, (tx) => tx.regularizationRequest.create({ data: { ...valid, workDate: new Date('2030-05-08') } })),
+      ).rejects.toThrow(/row-level security/);
     } finally {
       await app.$disconnect();
     }

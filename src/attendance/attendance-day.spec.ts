@@ -5,6 +5,7 @@ import {
   dayCloseAt,
   dayFinalizesAt,
   type DayInput,
+  effectiveDayPunches,
   fullDayLeaveCovers,
   type ShiftTiming,
   shiftWindow,
@@ -35,9 +36,10 @@ const day = (overrides: Partial<DayInput>): DayInput => ({
   onLeave: false,
   closed: true,
   active: true,
+  regularizationPending: false,
   ...overrides,
 });
-const punch = (type: 'IN' | 'OUT', time: string, date = '2026-12-07') => ({ type, serverTime: ist(date, time) });
+const punch = (type: 'IN' | 'OUT', time: string, date = '2026-12-07') => ({ type, occurredAt: ist(date, time) });
 
 describe('shiftWindow', () => {
   it('places the shift in the site timezone, overnight shifts ending the next day', () => {
@@ -185,7 +187,7 @@ describe('status precedence', () => {
   it.each(cases)('punches $kind, leave $onLeave, holiday $holiday, week-off $weekOff', ({ kind, onLeave, holiday, weekOff }) => {
     const date = weekOff ? SATURDAY : MONDAY;
     const result = computeAttendanceDay(
-      day({ workDate: date, onLeave, holiday, punches: PUNCHES[kind].map((p) => ({ type: p.type, serverTime: ist(date, p.serverTime.toISOString().slice(11, 16)) })) }),
+      day({ workDate: date, onLeave, holiday, punches: PUNCHES[kind].map((p) => ({ type: p.type, occurredAt: ist(date, p.occurredAt.toISOString().slice(11, 16)) })) }),
     );
     if (kind === 'none') {
       expect(result.status).toBe(onLeave ? 'LEAVE' : holiday ? 'HOLIDAY' : weekOff ? 'WEEKOFF' : 'ABSENT');
@@ -234,14 +236,56 @@ describe('status precedence', () => {
     expect(computeAttendanceDay(day({ active: false }))).toMatchObject({ status: 'ABSENT', record: false });
   });
 
-  it('never sets REGULARIZATION_PENDING (the regularization step owns it)', () => {
+  it('sets REGULARIZATION_PENDING only for an open request, before every other rule, recorded as the day would be, minutes still computed', () => {
     const statuses = new Set<string>();
     for (const kind of Object.keys(PUNCHES) as PunchKind[]) {
-      for (const flags of [{}, { onLeave: true }, { holiday: true }, { workDate: SATURDAY }, { closed: false, active: false, shift: null }]) {
-        statuses.add(computeAttendanceDay(day({ punches: PUNCHES[kind], ...flags })).status);
+      for (const flags of [{}, { onLeave: true }, { holiday: true }, { workDate: SATURDAY }, { closed: false }, { active: false }, { closed: false, active: false, shift: null }]) {
+        const computed = computeAttendanceDay(day({ punches: PUNCHES[kind], ...flags }));
+        statuses.add(computed.status);
+        const pending = computeAttendanceDay(day({ punches: PUNCHES[kind], ...flags, regularizationPending: true }));
+        expect(pending.status).toBe('REGULARIZATION_PENDING');
+        expect({ ...pending, status: computed.status }).toEqual(computed);
       }
     }
     expect(statuses.has('REGULARIZATION_PENDING')).toBe(false);
+    expect(computeAttendanceDay(day({ punches: [], closed: false, regularizationPending: true }))).toMatchObject({ status: 'REGULARIZATION_PENDING', record: false });
+  });
+
+  it('pairs punches by occurredAt, whatever order they arrive in', () => {
+    const inOrder = [punch('IN', '09:00'), punch('OUT', '13:00'), punch('IN', '14:00'), punch('OUT', '18:00')];
+    const shuffled = [inOrder[3], inOrder[1], inOrder[0], inOrder[2]];
+    const expected = computeAttendanceDay(day({ punches: inOrder }));
+    expect(expected).toMatchObject({ firstIn: ist('2026-12-07', '09:00'), lastOut: ist('2026-12-07', '18:00'), workedMinutes: 480, breakMinutes: 60 });
+    expect(computeAttendanceDay(day({ punches: shuffled }))).toEqual(expected);
+  });
+});
+
+describe('effectiveDayPunches', () => {
+  const at = (iso: string) => new Date(iso);
+  const device = (type: 'IN' | 'OUT', time: string) => ({ type, occurredAt: ist('2026-12-07', time), source: 'WEB', regularizationRequestId: null, createdAt: ist('2026-12-07', time) });
+  const regularized = (type: 'IN' | 'OUT', time: string, requestId: string, approvedAt: string) => ({
+    type,
+    occurredAt: ist('2026-12-07', time),
+    source: 'REGULARIZATION',
+    regularizationRequestId: requestId,
+    createdAt: at(approvedAt),
+  });
+
+  it('keeps every punch of a day without approved regularizations', () => {
+    const punches = [device('IN', '09:00'), device('OUT', '18:00')];
+    expect(effectiveDayPunches(punches)).toEqual(punches);
+  });
+
+  it('keeps only the latest approved regularization, superseding the device punches and earlier approvals', () => {
+    const first = [regularized('IN', '09:00', 'a', '2026-12-08T05:00:00Z'), regularized('OUT', '17:00', 'a', '2026-12-08T05:00:00Z')];
+    const latest = [regularized('IN', '09:30', 'b', '2026-12-09T05:00:00Z'), regularized('OUT', '18:00', 'b', '2026-12-09T05:00:00Z')];
+    expect(effectiveDayPunches([device('IN', '09:45'), ...first, device('OUT', '12:00')])).toEqual(first);
+    expect(effectiveDayPunches([...latest, device('IN', '09:45'), ...first])).toEqual(latest);
+  });
+
+  it('computes the day from the approved times', () => {
+    const punches = effectiveDayPunches([device('IN', '11:00'), regularized('IN', '09:00', 'a', '2026-12-08T05:00:00Z'), regularized('OUT', '18:00', 'a', '2026-12-08T05:00:00Z')]);
+    expect(computeAttendanceDay(day({ punches }))).toMatchObject({ status: 'PRESENT', firstIn: ist('2026-12-07', '09:00'), workedMinutes: 480, lateMinutes: 0 });
   });
 });
 

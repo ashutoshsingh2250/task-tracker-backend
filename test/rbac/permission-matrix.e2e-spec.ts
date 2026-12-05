@@ -29,6 +29,7 @@ const EXPECTED_HOLDERS: Record<string, Subject[]> = {
   'org:write': ['TENANT_ADMIN', 'HR_ADMIN'],
   'attendance:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER', 'EMPLOYEE'],
   'attendance:write': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'EMPLOYEE'],
+  'attendance:approve': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER'],
   'attendance:configure': ['TENANT_ADMIN', 'HR_ADMIN'],
   'geofences:write': ['TENANT_ADMIN', 'SITE_ADMIN'],
   'settings:write': ['TENANT_ADMIN'],
@@ -108,12 +109,23 @@ describe('Permission matrix: every system role against every route', () => {
     );
   });
 
-  it('guards the punch routes with attendance:write, which the session user can only use for themselves', () => {
+  it('guards the punch and own-request routes with attendance:write (self only), and decisions with attendance:approve', () => {
     const punchRoutes = routes
       .filter((route) => route.path.startsWith('/attendance/'))
       .map((route) => `${route.method.toUpperCase()} ${route.path} ${route.access.kind === 'permission' ? route.access.permissions.join('+') : route.access.kind}`)
       .sort();
-    expect(punchRoutes).toEqual(['POST /attendance/punch attendance:write', 'POST /attendance/selfie-uploads attendance:write']);
+    expect(punchRoutes).toEqual(
+      [
+        'POST /attendance/punch attendance:write',
+        'POST /attendance/selfie-uploads attendance:write',
+        'POST /attendance/regularization-requests attendance:write',
+        'GET /attendance/regularization-requests/mine attendance:write',
+        'POST /attendance/regularization-requests/:requestId/cancel attendance:write',
+        'GET /attendance/regularization-requests/pending attendance:approve',
+        'POST /attendance/regularization-requests/:requestId/approve attendance:approve',
+        'POST /attendance/regularization-requests/:requestId/reject attendance:approve',
+      ].sort(),
+    );
   });
 
   it('guards the user admin routes with users:read and users:write, and leaves the self-service ones to any signed-in user', () => {
@@ -163,6 +175,7 @@ describe('Permission matrix: every system role against every route', () => {
   it.each(SUBJECTS.filter((subject) => subject !== 'SITE_ADMIN'))(
     '%s reaches exactly the permission routes its role allows',
     reachesExactlyItsRoutes,
+    15_000,
   );
 
   // Site Admin passes the permission check on most routes, so each request reaches the scope checks and the database.
