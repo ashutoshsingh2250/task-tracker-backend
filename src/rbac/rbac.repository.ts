@@ -111,6 +111,11 @@ export class RbacRepository {
     return rows.map((row) => row.id);
   }
 
+  async userIdsWhere(tx: TenantTransaction, where: Prisma.UserWhereInput): Promise<string[]> {
+    const rows = await tx.user.findMany({ where, select: { id: true } });
+    return rows.map((row) => row.id);
+  }
+
   findUserSummary(tx: TenantTransaction, userId: string) {
     return tx.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true, status: true } });
   }

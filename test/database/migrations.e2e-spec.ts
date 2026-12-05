@@ -109,6 +109,11 @@ describe('Migrations on a fresh database', () => {
     // Punch reviews and view events are append-only.
     expect(byTable.punch_reviews).toEqual(['INSERT', 'SELECT']);
     expect(byTable.attendance_view_events).toEqual(['INSERT', 'SELECT']);
+    // Tasks are archived and statuses deactivated, never deleted; task activity is append-only.
+    expect(byTable.tasks).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    expect(byTable.task_statuses).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    expect(byTable.task_activities).toEqual(['INSERT', 'SELECT']);
+    expect(byTable.task_watchers).toEqual(['DELETE', 'INSERT', 'SELECT', 'UPDATE']);
 
     const fullAccess = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
     const restricted = new Set([
@@ -121,6 +126,9 @@ describe('Migrations on a fresh database', () => {
       'regularization_requests',
       'punch_reviews',
       'attendance_view_events',
+      'tasks',
+      'task_statuses',
+      'task_activities',
       '_prisma_migrations',
     ]);
     const wrong = grants
@@ -990,6 +998,161 @@ describe('Migrations on a fresh database', () => {
       const { count } = await runInTenant(app, other.tenant.id, (tx) => tx.regularizationRequest.updateMany({ where: { id: pending.id }, data: { supersededByRequestId: null } }));
       expect(count).toBe(0);
       expect(await app.regularizationRequest.count({ where: { id: first.id } })).toBe(0);
+    } finally {
+      await app.$disconnect();
+    }
+  });
+
+  it('adds task versions, start times, deactivated statuses, board keys, and the one-level subtask trigger, with forced RLS (migration tasks_core)', async () => {
+    const columns = await owner.$queryRaw<{ column: string; type: string; nullable: string; default: string | null }[]>`
+      SELECT table_name || '.' || column_name AS "column", udt_name AS "type", is_nullable AS "nullable", column_default AS "default"
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND ((table_name = 'tasks' AND column_name IN ('startAt', 'version', 'sortOrder')) OR (table_name = 'task_statuses' AND column_name = 'deletedAt'))
+      ORDER BY 1`;
+    expect(columns).toEqual([
+      { column: 'task_statuses.deletedAt', type: 'timestamptz', nullable: 'YES', default: null },
+      { column: 'tasks.sortOrder', type: 'float8', nullable: 'NO', default: '0' },
+      { column: 'tasks.startAt', type: 'timestamptz', nullable: 'YES', default: null },
+      { column: 'tasks.version', type: 'int4', nullable: 'NO', default: '1' },
+    ]);
+
+    const checks = await owner.$queryRaw<{ name: string }[]>`
+      SELECT conname AS "name" FROM pg_constraint
+      WHERE conrelid IN ('tasks'::regclass, 'task_statuses'::regclass) AND contype = 'c'
+      ORDER BY conname`;
+    expect(checks.map((c) => c.name)).toEqual([
+      'task_statuses_name_check',
+      'task_statuses_sort_order_check',
+      'tasks_dates_check',
+      'tasks_description_check',
+      'tasks_parent_not_self_check',
+      'tasks_title_check',
+      'tasks_version_check',
+    ]);
+
+    const indexes = await owner.$queryRaw<{ name: string; definition: string }[]>`
+      SELECT c.relname AS "name", pg_get_indexdef(i.indexrelid) AS "definition"
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE i.indrelid IN ('tasks'::regclass, 'task_statuses'::regclass) AND (c.relname LIKE '%unique%' OR c.relname LIKE '%name_key' OR c.relname LIKE '%creatorId%')
+      ORDER BY c.relname`;
+    expect(indexes).toEqual([
+      {
+        name: 'task_statuses_unique_name',
+        definition: 'CREATE UNIQUE INDEX task_statuses_unique_name ON public.task_statuses USING btree ("tenantId", name) WHERE ("deletedAt" IS NULL)',
+      },
+      {
+        name: 'tasks_tenantId_creatorId_createdAt_idx',
+        definition: 'CREATE INDEX "tasks_tenantId_creatorId_createdAt_idx" ON public.tasks USING btree ("tenantId", "creatorId", "createdAt")',
+      },
+      {
+        name: 'tasks_unique_sort_key',
+        definition: 'CREATE UNIQUE INDEX tasks_unique_sort_key ON public.tasks USING btree ("statusId", "sortOrder") WHERE ("deletedAt" IS NULL)',
+      },
+    ]);
+
+    const [trigger] = await owner.$queryRaw<{ name: string; timing: string; fn: string; publicCanRun: boolean; securityDefiner: boolean; config: string[] | null }[]>`
+      SELECT tg.tgname AS "name", CASE WHEN tg.tgtype & 2 = 2 THEN 'BEFORE' ELSE 'AFTER' END AS "timing", p.proname AS "fn",
+             EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                     WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') AS "publicCanRun",
+             p.prosecdef AS "securityDefiner", p.proconfig AS "config"
+      FROM pg_trigger tg JOIN pg_proc p ON p.oid = tg.tgfoid
+      WHERE tg.tgrelid = 'tasks'::regclass AND NOT tg.tgisinternal`;
+    expect(trigger).toEqual({
+      name: 'tasks_one_level_subtasks',
+      timing: 'BEFORE',
+      fn: 'tasks_one_level_subtasks',
+      publicCanRun: false,
+      securityDefiner: false,
+      config: ['search_path=pg_catalog, public'],
+    });
+
+    const enums = await owner.$queryRaw<{ labels: string[] }[]>`
+      SELECT array_agg(e.enumlabel ORDER BY e.enumsortorder)::text[] AS "labels"
+      FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid WHERE t.typname = 'TaskActivityType'`;
+    expect(enums).toEqual([
+      { labels: ['CREATED', 'UPDATED', 'STATUS_CHANGED', 'ASSIGNED', 'COMMENTED', 'ATTACHMENT_ADDED', 'ATTACHMENT_REMOVED', 'ARCHIVED', 'RESTORED', 'MOVED', 'WATCHER_CHANGED'] },
+    ]);
+
+    const tables = await owner.$queryRaw<{ table: string; enabled: boolean; forced: boolean; policies: number; privileges: string[] }[]>`
+      SELECT c.relname AS "table", c.relrowsecurity AS "enabled", c.relforcerowsecurity AS "forced",
+             (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation') AS "policies",
+             ARRAY(SELECT g.privilege_type::text FROM information_schema.role_table_grants g
+                   WHERE g.table_schema = 'public' AND g.table_name = c.relname AND g.grantee = 'app_user'
+                   ORDER BY g.privilege_type) AS "privileges"
+      FROM pg_class c WHERE c.relname IN ('tasks', 'task_statuses', 'task_activities', 'task_watchers') AND c.relkind = 'r'
+      ORDER BY c.relname`;
+    expect(tables).toEqual([
+      { table: 'task_activities', enabled: true, forced: true, policies: 1, privileges: ['INSERT', 'SELECT'] },
+      { table: 'task_statuses', enabled: true, forced: true, policies: 1, privileges: ['INSERT', 'SELECT', 'UPDATE'] },
+      { table: 'task_watchers', enabled: true, forced: true, policies: 1, privileges: ['DELETE', 'INSERT', 'SELECT', 'UPDATE'] },
+      { table: 'tasks', enabled: true, forced: true, policies: 1, privileges: ['INSERT', 'SELECT', 'UPDATE'] },
+    ]);
+  });
+
+  it('rejects invalid tasks, two-level subtasks, and duplicate live keys and names; app_user cannot delete tasks or change activity, and works its own tenant only', async () => {
+    const { tenant, user } = await seedTenantWithPunch(owner);
+    const other = await seedTenantWithPunch(owner);
+    const tenantId = tenant.id;
+    const inTenant = <T>(fn: (tx: TenantTransaction) => Promise<T>) => runInTenant(owner, tenantId, fn);
+    const statuses = await inTenant((tx) => tx.taskStatus.findMany({ orderBy: { sortOrder: 'asc' } }));
+    expect(statuses.map((s) => [s.name, s.category, s.sortOrder])).toEqual([
+      ['To do', 'TODO', 0],
+      ['In progress', 'IN_PROGRESS', 1],
+      ['In review', 'REVIEW', 2],
+      ['Done', 'DONE', 3],
+    ]);
+    const statusId = statuses[0].id;
+    let key = 0;
+    const task = (data: Record<string, unknown> = {}) =>
+      inTenant((tx) => tx.task.create({ data: { tenantId, title: 'Fictional task', statusId, priority: 'MEDIUM', creatorId: user.id, sortOrder: (key += 1), ...data } }));
+
+    await expect(task({ title: '   ' })).rejects.toThrow(/tasks_title_check/);
+    await expect(task({ title: 'a'.repeat(201) })).rejects.toThrow(/tasks_title_check/);
+    await expect(task({ description: 'a'.repeat(5001) })).rejects.toThrow(/tasks_description_check/);
+    await expect(task({ startAt: new Date('2030-01-02T00:00:00Z'), dueAt: new Date('2030-01-01T00:00:00Z') })).rejects.toThrow(/tasks_dates_check/);
+    await expect(task({ version: 0 })).rejects.toThrow(/tasks_version_check/);
+    const selfId = randomUUID();
+    await expect(task({ id: selfId, parentId: selfId })).rejects.toThrow(/tasks_parent_not_self_check|tasks_parentId_fkey|Foreign key constraint/);
+
+    const parent = await task();
+    const child = await task({ parentId: parent.id });
+    await expect(task({ parentId: child.id })).rejects.toThrow(/tasks_one_level_subtasks/);
+    const loner = await task();
+    await expect(inTenant((tx) => tx.task.update({ where: { id: parent.id }, data: { parentId: loner.id } }))).rejects.toThrow(/tasks_one_level_subtasks/);
+
+    // Board keys are unique among live tasks of a status only.
+    await expect(task({ sortOrder: parent.sortOrder })).rejects.toThrow(/tasks_unique_sort_key|Unique constraint/);
+    await inTenant((tx) => tx.task.update({ where: { id: loner.id }, data: { deletedAt: new Date() } }));
+    await task({ sortOrder: loner.sortOrder });
+
+    // Status names are unique among live statuses only.
+    const status = (name: string, data: Record<string, unknown> = {}) => inTenant((tx) => tx.taskStatus.create({ data: { tenantId, name, category: 'TODO', ...data } }));
+    await expect(status('To do')).rejects.toThrow(/task_statuses_unique_name|Unique constraint/);
+    await expect(status('  ')).rejects.toThrow(/task_statuses_name_check/);
+    await expect(status('a'.repeat(51))).rejects.toThrow(/task_statuses_name_check/);
+    await expect(status('Negative', { sortOrder: -1 })).rejects.toThrow(/task_statuses_sort_order_check/);
+    const old = await status('Blocked', { deletedAt: new Date() });
+    await status('Blocked');
+
+    const app = appClient({ poolSize: 1 });
+    try {
+      const activity = await runInTenant(app, tenantId, (tx) => tx.taskActivity.create({ data: { tenantId, taskId: parent.id, actorId: user.id, type: 'CREATED', data: { changes: [] } } }));
+      await expect(runInTenant(app, tenantId, (tx) => tx.taskActivity.update({ where: { id: activity.id }, data: { type: 'UPDATED' } }))).rejects.toThrow(/permission denied/);
+      await expect(runInTenant(app, tenantId, (tx) => tx.taskActivity.delete({ where: { id: activity.id } }))).rejects.toThrow(/permission denied/);
+      await expect(runInTenant(app, tenantId, (tx) => tx.task.delete({ where: { id: loner.id } }))).rejects.toThrow(/permission denied/);
+      await expect(runInTenant(app, tenantId, (tx) => tx.taskStatus.delete({ where: { id: old.id } }))).rejects.toThrow(/permission denied/);
+      await runInTenant(app, tenantId, (tx) => tx.task.update({ where: { id: parent.id }, data: { version: { increment: 1 } } }));
+      const watcher = await runInTenant(app, tenantId, (tx) => tx.taskWatcher.create({ data: { tenantId, taskId: parent.id, userId: user.id } }));
+      await runInTenant(app, tenantId, (tx) => tx.taskWatcher.delete({ where: { id: watcher.id } }));
+
+      expect(await runInTenant(app, other.tenant.id, (tx) => tx.task.findMany({ where: { id: parent.id } }))).toEqual([]);
+      expect((await runInTenant(app, other.tenant.id, (tx) => tx.task.updateMany({ where: { id: parent.id }, data: { title: 'Taken over' } }))).count).toBe(0);
+      await expect(
+        runInTenant(app, other.tenant.id, (tx) => tx.task.create({ data: { tenantId, title: 'Planted', statusId, priority: 'LOW', creatorId: user.id, sortOrder: 9999 } })),
+      ).rejects.toThrow(/row-level security/);
+      expect(await app.task.count({ where: { id: parent.id } })).toBe(0);
+      expect(await app.taskStatus.count()).toBe(0);
     } finally {
       await app.$disconnect();
     }

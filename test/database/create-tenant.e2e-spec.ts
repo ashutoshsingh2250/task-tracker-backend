@@ -17,14 +17,23 @@ describe('createTenant (owner role)', () => {
     await owner.$disconnect();
   });
 
-  it('creates the tenant, its system roles, and their audit entries in one transaction', async () => {
+  it('creates the tenant, its system roles, its default task statuses, and their audit entries in one transaction', async () => {
     const slug = `create-${randomUUID().slice(0, 8)}`;
     const tenant = await createTenant(owner, { name: ' Fictional Works ', slug, timezone: 'Asia/Kolkata' });
 
     expect(tenant).toMatchObject({ name: 'Fictional Works', slug, timezone: 'Asia/Kolkata', status: 'ACTIVE', adminUserId: null });
     const audit = await runInTenant(owner, tenant.id, (tx) => tx.auditLog.findMany({ orderBy: { id: 'asc' } }));
     expect(audit[0]).toMatchObject({ actorType: 'SYSTEM', action: 'tenant.created', entityType: 'Tenant', entityId: tenant.id });
-    expect(audit.slice(1).map((row) => [row.actorType, row.action])).toEqual(SYSTEM_ROLES.map(() => ['SYSTEM', 'role.created']));
+    expect(audit.slice(1).map((row) => [row.actorType, row.action])).toEqual([...SYSTEM_ROLES.map(() => ['SYSTEM', 'role.created']), ['SYSTEM', 'task_status.seeded']]);
+
+    const statuses = await runInTenant(owner, tenant.id, (tx) => tx.taskStatus.findMany({ orderBy: { sortOrder: 'asc' }, select: { id: true, name: true, category: true, sortOrder: true, deletedAt: true } }));
+    expect(statuses.map((s) => [s.name, s.category, s.sortOrder, s.deletedAt])).toEqual([
+      ['To do', 'TODO', 0, null],
+      ['In progress', 'IN_PROGRESS', 1, null],
+      ['In review', 'REVIEW', 2, null],
+      ['Done', 'DONE', 3, null],
+    ]);
+    expect(audit.at(-1)).toMatchObject({ entityType: 'TaskStatus', after: { source: 'tenant:create', statuses: statuses.map((s) => ({ id: s.id, category: s.category, position: s.sortOrder })) } });
 
     const roles = await runInTenant(owner, tenant.id, (tx) =>
       tx.role.findMany({ select: { name: true, isSystem: true, systemKey: true, permissions: { select: { permission: true } } } }),

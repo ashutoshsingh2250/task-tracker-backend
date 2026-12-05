@@ -37,6 +37,31 @@ describe('roles:sync backfill (owner role)', () => {
     expect(roles).toBe(5);
   });
 
+  it('backfills the default task statuses in a tenant that has none, once, and leaves a tenant with its own statuses alone', async () => {
+    const legacy = await seedLegacyTenant(owner);
+    const [first] = await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    expect(first.taskStatusesSeeded).toBe(4);
+    const statuses = await runInTenant(owner, legacy.id, (tx) => tx.taskStatus.findMany({ orderBy: { sortOrder: 'asc' }, select: { name: true, category: true, sortOrder: true } }));
+    expect(statuses).toEqual([
+      { name: 'To do', category: 'TODO', sortOrder: 0 },
+      { name: 'In progress', category: 'IN_PROGRESS', sortOrder: 1 },
+      { name: 'In review', category: 'REVIEW', sortOrder: 2 },
+      { name: 'Done', category: 'DONE', sortOrder: 3 },
+    ]);
+    const [second] = await syncSystemRoles(owner, { tenantSlug: legacy.slug });
+    expect(second.taskStatusesSeeded).toBe(0);
+    const audit = await runInTenant(owner, legacy.id, (tx) => tx.auditLog.findMany({ where: { action: 'task_status.seeded' }, select: { actorType: true, after: true } }));
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ actorType: 'SYSTEM', after: { source: 'roles:sync' } });
+
+    // A tenant that renamed or deactivated its statuses keeps them: the backfill only fills an empty board.
+    const custom = await seedLegacyTenant(owner);
+    await runInTenant(owner, custom.id, (tx) => tx.taskStatus.create({ data: { tenantId: custom.id, name: 'Backlog', category: 'TODO', deletedAt: new Date() } }));
+    const [report] = await syncSystemRoles(owner, { tenantSlug: custom.slug });
+    expect(report.taskStatusesSeeded).toBe(0);
+    expect(await runInTenant(owner, custom.id, (tx) => tx.taskStatus.count())).toBe(1);
+  });
+
   it('restores a system role whose permissions drifted, with an audit entry', async () => {
     const legacy = await seedLegacyTenant(owner);
     await syncSystemRoles(owner, { tenantSlug: legacy.slug });

@@ -1,6 +1,7 @@
 import { writeAudit } from '../audit/audit.repository.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import { runInTenant, type TenantTransaction } from '../prisma/prisma.service.js';
+import { seedTaskStatuses } from '../tasks/seed-task-statuses.js';
 import { assignTenantAdmin, seedSystemRoles } from './seed-system-roles.js';
 import type { SystemRoleKey } from './system-roles.js';
 
@@ -14,6 +15,8 @@ export interface TenantRoleSync {
   adminAssigned: boolean;
   /** Active or invited users who were given the Employee role at SELF scope. */
   employeeRolesAdded: number;
+  /** Default task statuses created, for a tenant that had none. */
+  taskStatusesSeeded: number;
 }
 
 export interface SyncOptions {
@@ -42,8 +45,8 @@ export async function listTenants(owner: PrismaClient, slug?: string) {
 }
 
 /**
- * Backfill: seeds or updates the system roles in every tenant (or one), and gives users the default Employee
- * role, one transaction per tenant. Idempotent. Needs a client on the owner role.
+ * Backfill: seeds or updates the system roles in every tenant (or one), gives users the default Employee
+ * role, and seeds the default task statuses where a tenant has none, one transaction per tenant. Idempotent. Needs a client on the owner role.
  */
 export async function syncSystemRoles(owner: PrismaClient, options: SyncOptions = {}): Promise<TenantRoleSync[]> {
   const tenants = await listTenants(owner, options.tenantSlug);
@@ -64,6 +67,7 @@ export async function syncSystemRoles(owner: PrismaClient, options: SyncOptions 
           adminAssigned = await assignTenantAdmin(tx, tenant.id, user.id, seeded.roleIds.TENANT_ADMIN, 'roles:sync');
         }
         const employeeRolesAdded = await assignDefaultEmployeeRoles(tx, tenant.id, seeded.roleIds.EMPLOYEE);
+        const taskStatusesSeeded = await seedTaskStatuses(tx, tenant.id, 'roles:sync');
         const tenantAdmins = await tx.roleAssignment.count({
           where: { roleId: seeded.roleIds.TENANT_ADMIN, scope: 'TENANT' },
         });
@@ -75,6 +79,7 @@ export async function syncSystemRoles(owner: PrismaClient, options: SyncOptions 
           tenantAdmins,
           adminAssigned,
           employeeRolesAdded,
+          taskStatusesSeeded,
         };
       }),
     );

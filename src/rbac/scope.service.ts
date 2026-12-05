@@ -135,6 +135,25 @@ export class ScopeService {
     }
   }
 
+  /**
+   * Everyone the actor reaches with the permission, for one SQL filter: `all` at tenant scope, otherwise the
+   * user ids. Nobody when the actor lacks it.
+   */
+  async reach(tx: TenantTransaction, access: Access, permission: Permission): Promise<UserReach> {
+    if (!access.has(permission)) {
+      return { all: false, userIds: [] };
+    }
+    if (access.hasAtTenant(permission)) {
+      return { all: true, userIds: [] };
+    }
+    return { all: false, userIds: await this.repo.userIdsWhere(tx, await this.userWhere(tx, access, permission)) };
+  }
+
+  /** Whether the actor reaches this user with the permission. False when the actor lacks it. */
+  async covers(tx: TenantTransaction, access: Access, permission: Permission, userId: string): Promise<boolean> {
+    return (await this.usersInScope(tx, access, permission, [userId])).has(userId);
+  }
+
   /** Of these users, the ones the actor reaches with the permission. Empty when the actor lacks it. */
   async usersInScope(tx: TenantTransaction, access: Access, permission: Permission, userIds: readonly string[]): Promise<Set<string>> {
     if (userIds.length === 0 || !access.has(permission)) {
@@ -307,6 +326,12 @@ export class ScopeService {
 }
 
 export type PlacementField = 'siteId' | 'departmentId' | 'teamId';
+
+/** Who a permission reaches: everyone in the tenant, or these users. */
+export interface UserReach {
+  all: boolean;
+  userIds: string[];
+}
 
 export interface PlacementInput {
   siteId: string | null;

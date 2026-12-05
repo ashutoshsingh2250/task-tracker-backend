@@ -38,6 +38,7 @@ async function main(): Promise<number> {
         report.updated.length ? `updated ${report.updated.join(', ')}` : '',
         report.adminAssigned ? 'assigned Tenant Admin' : '',
         report.employeeRolesAdded ? `gave ${report.employeeRolesAdded} user(s) the Employee role` : '',
+        report.taskStatusesSeeded ? `created ${report.taskStatusesSeeded} default task status(es)` : '',
       ].filter(Boolean);
       console.log(`${report.slug}: ${changes.join('; ') || 'up to date'}`);
       if (report.tenantAdmins === 0) {

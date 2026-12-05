@@ -784,19 +784,26 @@ describe('Attendance views and flagged-punch review', { timeout: 60_000 }, () =>
       );
       await lockTaken;
       const views = Promise.all(Array.from({ length: concurrent }, () => selfie(hr.cookie, punch)));
-      const waiting = async () =>
-        (
-          await owner.$queryRaw<{ count: number }[]>`
-            SELECT count(*)::int AS count FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-            WHERE NOT l.granted AND a.datname = current_database()`
-        )[0].count;
-      const deadline = Date.now() + 20_000;
-      while ((await waiting()) < concurrent && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
+      try {
+        // Only this test's waits: the table lock and this viewer's advisory lock, not other files' locks.
+        const viewerKey = `attendance-view:${hr.id}:SELFIE`;
+        const waiting = async () =>
+          (
+            await owner.$queryRaw<{ count: number }[]>`
+              SELECT count(*)::int AS count FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+              WHERE NOT l.granted AND a.datname = current_database()
+                AND ((l.locktype = 'relation' AND l.relation = 'attendance_view_events'::regclass)
+                  OR (l.locktype = 'advisory' AND l.objsubid = 1 AND ((l.classid::int8 << 32) | l.objid::int8) = hashtextextended(${viewerKey}, 0)))`
+          )[0].count;
+        const deadline = Date.now() + 20_000;
+        while ((await waiting()) < concurrent && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        expect(await waiting()).toBe(concurrent);
+      } finally {
+        release();
+        await blocker;
       }
-      expect(await waiting()).toBe(concurrent);
-      release();
-      await blocker;
       const responses = await views;
 
       expect(responses.filter((response) => response.status === 200)).toHaveLength(left);

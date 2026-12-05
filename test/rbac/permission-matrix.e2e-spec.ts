@@ -14,10 +14,7 @@ import { apiGet, apiPatch, apiRequest, bodyOf, createTestApp, type TestApp } fro
 type Subject = SystemRoleKey | 'NO_ROLE';
 const SUBJECTS: Subject[] = [...SYSTEM_ROLE_KEYS, 'NO_ROLE'];
 
-/**
- * Who holds each key, stated outright so a change to the role definitions shows up here. The admin keys guard
- * today's routes; the task keys guard deliverable 9's routes, which the matrix above picks up when they exist.
- */
+/** Who holds each key, stated outright so a change to the role definitions shows up here. */
 const EXPECTED_HOLDERS: Record<string, Subject[]> = {
   'roles:manage': ['TENANT_ADMIN'],
   'users:read': ['TENANT_ADMIN', 'HR_ADMIN', 'SITE_ADMIN', 'MANAGER'],
@@ -130,6 +127,35 @@ describe('Permission matrix: every system role against every route', () => {
         'POST /attendance/punches/:punchId/review attendance:approve',
         'GET /attendance/punches/:punchId/selfie attendance:read',
         'GET /attendance/day-map attendance:approve',
+      ].sort(),
+    );
+  });
+
+  it('guards the task routes: reads and watching with tasks:read, writes with tasks:write, and statuses with settings:write', () => {
+    const taskRoutes = routes
+      .filter((route) => /^\/(tasks|task-statuses)\b/.test(route.path))
+      .map((route) => `${route.method.toUpperCase()} ${route.path} ${route.access.kind === 'permission' ? route.access.permissions.join('+') : route.access.kind}`)
+      .sort();
+    expect(taskRoutes).toEqual(
+      [
+        'GET /task-statuses tasks:read',
+        'POST /task-statuses settings:write',
+        'PATCH /task-statuses/:statusId settings:write',
+        'DELETE /task-statuses/:statusId settings:write',
+        'POST /tasks tasks:write',
+        'GET /tasks tasks:read',
+        'GET /tasks/mine tasks:read',
+        'GET /tasks/board tasks:read',
+        'GET /tasks/board/:statusId tasks:read',
+        'GET /tasks/:taskId tasks:read',
+        'PATCH /tasks/:taskId tasks:write',
+        'POST /tasks/:taskId/move tasks:write',
+        'DELETE /tasks/:taskId tasks:write',
+        'POST /tasks/:taskId/restore tasks:write',
+        'GET /tasks/:taskId/activity tasks:read',
+        'GET /tasks/:taskId/watchers tasks:read',
+        'POST /tasks/:taskId/watchers tasks:read',
+        'DELETE /tasks/:taskId/watchers/:userId tasks:read',
       ].sort(),
     );
   });

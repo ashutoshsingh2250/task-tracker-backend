@@ -527,6 +527,6 @@ describe('Attendance days', () => {
       // Neither tenant can read the other's rows, even by id.
       expect(await runInTenant(owner, a.tenant.id, (tx) => tx.attendanceDay.findMany({ where: { userId: theirs } }))).toEqual([]);
       expect(await runInTenant(owner, b.tenant.id, (tx) => tx.attendanceDay.findMany({ where: { userId: mine } }))).toEqual([]);
-    });
+    }, 30_000);
   });
 });

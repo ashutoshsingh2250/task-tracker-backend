@@ -5,6 +5,7 @@ import { isIanaTimezone } from '../common/timezone.js';
 import type { PrismaClient, Tenant } from '../generated/prisma/client.js';
 import { runInTenant } from '../prisma/prisma.service.js';
 import { assignDefaultEmployee, assignTenantAdmin, seedSystemRoles } from '../rbac/seed-system-roles.js';
+import { seedTaskStatuses } from '../tasks/seed-task-statuses.js';
 
 export interface FirstAdminInput {
   email: string;
@@ -61,7 +62,7 @@ export function validateTenantInput(input: CreateTenantInput): CreateTenantInput
 }
 
 /**
- * Creates a tenant, its five system roles, and optionally its first Tenant Admin, with audit entries, in
+ * Creates a tenant, its five system roles, its default task statuses, and optionally its first Tenant Admin, with audit entries, in
  * one transaction. Needs a client on the owner role (MIGRATION_DATABASE_URL): app_user cannot insert
  * tenants. The tenants policy only admits a row whose id matches app.tenant_id, so the id is generated here
  * and set as the tenant context first.
@@ -80,6 +81,7 @@ export async function createTenant(owner: PrismaClient, input: CreateTenantInput
       after: { name, slug, timezone, status: tenant.status },
     });
     const roles = await seedSystemRoles(tx, id);
+    await seedTaskStatuses(tx, id, 'tenant:create');
     if (!admin) {
       return { ...tenant, adminUserId: null };
     }
