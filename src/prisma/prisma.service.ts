@@ -1,6 +1,7 @@
 import type { OnModuleDestroy } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { type Prisma, PrismaClient } from '../generated/prisma/client.js';
+import { serialTransactions } from './serial-transactions.js';
 
 export type TenantTransaction = Prisma.TransactionClient;
 
@@ -14,13 +15,16 @@ export class InvalidTenantIdError extends Error {
 }
 
 export function createPrismaClient(connectionString: string, options: { poolSize?: number } = {}): PrismaClient {
-  return new PrismaClient({ adapter: new PrismaPg({ connectionString, max: options.poolSize }) });
+  return new PrismaClient({ adapter: serialTransactions(new PrismaPg({ connectionString, max: options.poolSize })) });
 }
 
 /**
  * Runs fn in one interactive transaction with app.tenant_id set for that transaction only, so the
  * tenant_isolation RLS policy limits every query in fn to the tenant. The setting is transaction-local
  * (set_config's third argument), so it never leaks to the next user of a pooled connection.
+ *
+ * Await each query on tx before starting the next: never Promise.all over tx. A transaction is one
+ * connection, so concurrent queries only queue (and pg 9 rejects them). ESLint enforces this.
  */
 export async function runInTenant<T>(
   client: PrismaClient,

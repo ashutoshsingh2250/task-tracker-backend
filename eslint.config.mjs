@@ -17,6 +17,21 @@ export default defineConfig(
     },
   },
   {
+    // A transaction is one connection: concurrent queries on tx only queue, and pg 9 rejects them.
+    // `tx` is the name every transaction callback uses. A tx declared inside the Promise.all (one
+    // transaction per item) is allowed.
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "CallExpression[callee.object.name='Promise'][callee.property.name=/^(all|allSettled|any|race)$/] MemberExpression[object.name='tx']:not(CallExpression[callee.object.name='Promise'] :function[params.0.name='tx'] MemberExpression)",
+          message: 'Await queries on a transaction one at a time; do not run them concurrently with Promise.all.',
+        },
+      ],
+    },
+  },
+  {
     files: ['**/*.mjs'],
     extends: [tseslint.configs.disableTypeChecked],
   },
