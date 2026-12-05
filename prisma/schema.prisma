@@ -101,6 +101,7 @@ enum AttendanceReviewFlag {
   WORKED_ON_LEAVE
   WORKED_ON_HOLIDAY
   WORKED_ON_WEEKOFF
+  PUNCH_REJECTED_ON_REVIEW
 }
 
 enum ApprovalStatus {
@@ -108,6 +109,18 @@ enum ApprovalStatus {
   APPROVED
   REJECTED
   CANCELLED
+}
+
+// An approver's review of a flagged punch. A REJECTED punch no longer counts toward attendance.
+enum PunchReviewDecision {
+  ACKNOWLEDGED
+  REJECTED
+}
+
+// What an approver viewed, for the per-viewer limits on sensitive attendance data.
+enum AttendanceViewKind {
+  SELFIE
+  MAP
 }
 
 // What a regularization request corrects. Every request proposes both times; the type is checked against the day's punches.
@@ -246,6 +259,8 @@ model Tenant {
   auditLogs              AuditLog[]
   recomputeRequests      AttendanceRecomputeRequest[]
   userActivePeriods      UserActivePeriod[]
+  punchReviews           PunchReview[]
+  attendanceViewEvents   AttendanceViewEvent[]
 
   @@map("tenants")
 }
@@ -401,6 +416,9 @@ model User {
   activePeriods          UserActivePeriod[]
   regularizationRequests RegularizationRequest[]      @relation("regularizationRequester")
   regularizationReviews  RegularizationRequest[]      @relation("regularizationReviewer")
+  reviewedPunches        PunchReview[]                @relation("punchReviewSubject")
+  punchReviews           PunchReview[]                @relation("punchReviewer")
+  attendanceViewEvents   AttendanceViewEvent[]
   leaveBalances          LeaveBalance[]
   leaveRequests          LeaveRequest[]               @relation("leaveRequester")
   leaveDecisions         LeaveRequest[]               @relation("leaveDecider")
@@ -659,8 +677,10 @@ model Punch {
   site                  Site?                  @relation(fields: [siteId], references: [id], onDelete: Restrict)
   legacyRegularization  RegularizationRequest? @relation("legacyRegularizationPunch")
   regularizationRequest RegularizationRequest? @relation("regularizationPunches", fields: [regularizationRequestId], references: [id], onDelete: Restrict)
+  reviews               PunchReview[] // at most one (unique punchId)
 
   @@unique([userId, idempotencyKey])
+  @@unique([id, userId]) // the target of punch_reviews' (punchId, userId) foreign key
   @@index([tenantId, userId, serverTime])
   @@index([tenantId, userId, workDate])
   @@index([regularizationRequestId])
@@ -763,18 +783,61 @@ model RegularizationRequest {
   reviewedAt     DateTime?                    @db.Timestamptz // set exactly when APPROVED or REJECTED
   reviewNote     String? // the decision comment; required to reject
   punchId        String?                      @unique @db.Uuid // deprecated, never written; punches link back with regularizationRequestId
+  // Set on an approved request when a later approved request for the same date replaces it. At most one
+  // approved request per user and date has none (partial unique index in the migration).
+  supersededByRequestId String?               @unique @db.Uuid
   createdAt      DateTime                     @default(now()) @db.Timestamptz
   updatedAt      DateTime                     @updatedAt @db.Timestamptz
 
-  tenant   Tenant  @relation(fields: [tenantId], references: [id])
-  user     User    @relation("regularizationRequester", fields: [userId], references: [id])
-  reviewer User?   @relation("regularizationReviewer", fields: [reviewerId], references: [id])
-  punch    Punch?  @relation("legacyRegularizationPunch", fields: [punchId], references: [id])
-  punches  Punch[] @relation("regularizationPunches")
+  tenant       Tenant                 @relation(fields: [tenantId], references: [id])
+  user         User                   @relation("regularizationRequester", fields: [userId], references: [id])
+  reviewer     User?                  @relation("regularizationReviewer", fields: [reviewerId], references: [id])
+  punch        Punch?                 @relation("legacyRegularizationPunch", fields: [punchId], references: [id])
+  punches      Punch[]                @relation("regularizationPunches")
+  supersededBy RegularizationRequest? @relation("regularizationSupersession", fields: [supersededByRequestId], references: [id], onDelete: Restrict)
+  supersedes   RegularizationRequest? @relation("regularizationSupersession")
 
   @@index([tenantId, userId, workDate])
   @@index([tenantId, status])
   @@map("regularization_requests")
+}
+
+// One review per flagged punch, append-only: app_user can only insert and read. userId is the punch's owner
+// (the composite foreign key keeps it true), so a CHECK can refuse a review of one's own punch. The
+// comment is plain text, stored as given; audit rows keep only its length.
+model PunchReview {
+  id         String              @id @default(uuid()) @db.Uuid
+  tenantId   String              @db.Uuid
+  punchId    String              @unique @db.Uuid
+  userId     String              @db.Uuid
+  reviewerId String              @db.Uuid
+  decision   PunchReviewDecision
+  comment    String
+  createdAt  DateTime            @default(now()) @db.Timestamptz
+
+  tenant   Tenant @relation(fields: [tenantId], references: [id])
+  punch    Punch  @relation(fields: [punchId, userId], references: [id, userId], onDelete: Restrict)
+  user     User   @relation("punchReviewSubject", fields: [userId], references: [id], onDelete: Restrict)
+  reviewer User   @relation("punchReviewer", fields: [reviewerId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, userId])
+  @@map("punch_reviews")
+}
+
+// One row per selfie or map view, on the app clock, so the per-viewer view limits are counted in the
+// database (docs/DECISIONS.md, "Attendance views and flagged-punch review"). Who viewed what is in the audit log.
+model AttendanceViewEvent {
+  id        String             @id @default(uuid()) @db.Uuid
+  tenantId  String             @db.Uuid
+  viewerId  String             @db.Uuid
+  kind      AttendanceViewKind
+  createdAt DateTime           @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  viewer User   @relation(fields: [viewerId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, viewerId, kind, createdAt])
+  @@map("attendance_view_events")
 }
 
 // ---------------------------------------------------------------- leave
