@@ -172,6 +172,8 @@ enum TaskActivityType {
   ATTACHMENT_REMOVED
   ARCHIVED
   RESTORED
+  MOVED
+  WATCHER_CHANGED
 }
 
 enum TimeEntryStatus {
@@ -919,14 +921,16 @@ model TaskStatus {
   tenantId  String             @db.Uuid
   name      String
   category  TaskStatusCategory
-  sortOrder Int                @default(0)
+  sortOrder Int                @default(0) // the status's position on the board, from 0
+  deletedAt DateTime?          @db.Timestamptz // deactivated
   createdAt DateTime           @default(now()) @db.Timestamptz
   updatedAt DateTime           @updatedAt @db.Timestamptz
 
   tenant Tenant @relation(fields: [tenantId], references: [id])
   tasks  Task[]
 
-  @@unique([tenantId, name])
+  // Partial in the migration: unique among live statuses only.
+  @@unique([tenantId, name], map: "task_statuses_unique_name")
   @@map("task_statuses")
 }
 
@@ -940,12 +944,14 @@ model Task {
   assigneeId     String?      @db.Uuid
   creatorId      String       @db.Uuid
   parentId       String?      @db.Uuid
+  startAt        DateTime?    @db.Timestamptz
   dueAt          DateTime?    @db.Timestamptz
   completedAt    DateTime?    @db.Timestamptz
   recurrenceRule String? // RRULE
-  sortOrder      Float        @default(0)
-  archivedAt     DateTime?    @db.Timestamptz
-  deletedAt      DateTime?    @db.Timestamptz
+  sortOrder      Float        @default(0) // fractional board key within the status (docs/DECISIONS.md, "Kanban ordering")
+  version        Int          @default(1) // optimistic concurrency: every change adds 1
+  archivedAt     DateTime?    @db.Timestamptz // unused; archiving sets deletedAt
+  deletedAt      DateTime?    @db.Timestamptz // archived
   createdAt      DateTime     @default(now()) @db.Timestamptz
   updatedAt      DateTime     @updatedAt @db.Timestamptz
 
@@ -964,6 +970,9 @@ model Task {
   @@index([tenantId, assigneeId, dueAt])
   @@index([tenantId, statusId])
   @@index([tenantId, parentId])
+  @@index([tenantId, creatorId, createdAt])
+  // Partial in the migration: board keys are unique among live tasks of a status.
+  @@unique([statusId, sortOrder], map: "tasks_unique_sort_key")
   @@map("tasks")
 }
 
@@ -1030,8 +1039,9 @@ model TaskActivity {
   taskId    String           @db.Uuid
   actorId   String?          @db.Uuid // null for system changes (for example, recurrence)
   type      TaskActivityType
-  data      Json? // changed fields, before and after
+  data      Json? // changed field names; old and new values for ids, enums, and dates only
   createdAt DateTime         @default(now()) @db.Timestamptz
+  // Append-only (SELECT and INSERT for app_user), so this always equals createdAt. Kept until a later release drops it.
   updatedAt DateTime         @updatedAt @db.Timestamptz
 
   tenant Tenant @relation(fields: [tenantId], references: [id])
