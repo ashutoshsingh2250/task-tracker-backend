@@ -22,7 +22,7 @@ describe('Tasks tenant isolation', () => {
   let b: Awaited<ReturnType<typeof seedTenant>>;
   let adminA: string;
   let adminB: string;
-  const bIds = {} as { status: string; task: string; subtask: string; archived: string; user: string };
+  const bIds = {} as { status: string; task: string; subtask: string; archived: string; user: string; comment: string; attachment: string };
   const tested = new Set<string>();
   const record = (method: string, path: string) => tested.add(`${method} ${path}`);
   const fieldsOf = (response: Parameters<typeof problemOf>[0]) => problemOf(response).errors?.map((e) => e.field);
@@ -42,6 +42,8 @@ describe('Tasks tenant isolation', () => {
     bIds.subtask = (await createTask(t.server, adminB, { parentId: bIds.task })).id;
     bIds.archived = (await createTask(t.server, adminB)).id;
     await apiDelete(t.server, `/tasks/${bIds.archived}?version=1`).set('Cookie', adminB).expect(200);
+    bIds.comment = bodyOf<{ id: string }>(await apiPost(t.server, `/tasks/${bIds.task}/comments`).set('Cookie', adminB).send({ body: 'Private tenant B comment' }).expect(201)).id;
+    bIds.attachment = bodyOf<{ id: string }>(await apiPost(t.server, `/tasks/${bIds.task}/attachments/url`).set('Cookie', adminB).send({ fileName: 'private.pdf', contentType: 'application/pdf', sizeBytes: 1024 }).expect(201)).id;
   });
 
   afterAll(async () => {
@@ -59,6 +61,13 @@ describe('Tasks tenant isolation', () => {
     await apiGet(t.server, `${task}/watchers`).set('Cookie', adminA).expect(404);
     await apiPost(t.server, `${task}/watchers`).set('Cookie', adminA).send({ userId: bIds.user }).expect(404);
     await apiDelete(t.server, `${task}/watchers/${bIds.user}`).set('Cookie', adminA).expect(404);
+    await apiPost(t.server, `${task}/comments`).set('Cookie', adminA).send({ body: 'cross-tenant' }).expect(404);
+    await apiGet(t.server, `${task}/comments`).set('Cookie', adminA).expect(404);
+    await apiPatch(t.server, `/tasks/comments/${bIds.comment}`).set('Cookie', adminA).send({ body: 'cross-tenant' }).expect(404);
+    await apiDelete(t.server, `/tasks/comments/${bIds.comment}`).set('Cookie', adminA).expect(404);
+    await apiPost(t.server, `${task}/attachments/url`).set('Cookie', adminA).send({ fileName: 'cross.pdf', contentType: 'application/pdf', sizeBytes: 10 }).expect(404);
+    await apiGet(t.server, `${task}/attachments`).set('Cookie', adminA).expect(404);
+    await apiDelete(t.server, `/tasks/attachments/${bIds.attachment}`).set('Cookie', adminA).expect(404);
 
     const intact = bodyOf<TaskBody>(await apiGet(t.server, task).set('Cookie', adminB).expect(200));
     expect(intact).toMatchObject({ title: 'B task', version: 1, archivedAt: null, status: { id: bIds.status } });
@@ -75,6 +84,13 @@ describe('Tasks tenant isolation', () => {
     record('get', '/tasks/:taskId/watchers');
     record('post', '/tasks/:taskId/watchers');
     record('delete', '/tasks/:taskId/watchers/:userId');
+    record('post', '/tasks/:taskId/comments');
+    record('get', '/tasks/:taskId/comments');
+    record('patch', '/tasks/comments/:commentId');
+    record('delete', '/tasks/comments/:commentId');
+    record('post', '/tasks/:taskId/attachments/url');
+    record('get', '/tasks/:taskId/attachments');
+    record('delete', '/tasks/attachments/:attachmentId');
   });
 
   it("answers 404 for tenant B's statuses and leaves them out of A's statuses and board", async () => {
@@ -158,7 +174,7 @@ describe('Tasks tenant isolation', () => {
       .filter((route) => /^\/(tasks|task-statuses)\b/.test(route.path))
       .map((route) => `${route.method} ${route.path}`)
       .sort();
-    expect(taskRoutes).toHaveLength(18);
+    expect(taskRoutes).toHaveLength(25);
     expect([...tested].sort()).toEqual(taskRoutes);
   });
 

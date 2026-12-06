@@ -156,6 +156,13 @@ describe('Permission matrix: every system role against every route', () => {
         'GET /tasks/:taskId/watchers tasks:read',
         'POST /tasks/:taskId/watchers tasks:read',
         'DELETE /tasks/:taskId/watchers/:userId tasks:read',
+        'POST /tasks/:taskId/comments tasks:read',
+        'GET /tasks/:taskId/comments tasks:read',
+        'PATCH /tasks/comments/:commentId tasks:read',
+        'DELETE /tasks/comments/:commentId tasks:read',
+        'POST /tasks/:taskId/attachments/url tasks:read',
+        'GET /tasks/:taskId/attachments tasks:read',
+        'DELETE /tasks/attachments/:attachmentId tasks:read',
       ].sort(),
     );
   });

@@ -606,4 +606,7 @@ export class AttachmentResponse {
 
   @ApiProperty({ format: 'date-time' })
   updatedAt: string;
+
+  @ApiProperty({ description: 'A presigned PUT URL to upload the file. Valid for 5 minutes; null on list responses.', nullable: true })
+  uploadUrl: string | null;
 }

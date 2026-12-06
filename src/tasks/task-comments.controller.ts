@@ -1,15 +1,14 @@
 import { Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, Body, HttpCode, HttpStatus } from '@nestjs/common';
-import { ApiConflictResponse, ApiCookieAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
-import { IsOptional, IsString, IsIn, Max, Min } from 'class-validator';
+import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
+import { IsInt, IsString, Max, MaxLength, Min } from 'class-validator';
 import type { Request, Response } from 'express';
 import { type AuthContext, CurrentUser, requestMeta } from '../auth/auth-context.js';
 import { CurrentAccess, RequirePermission } from '../rbac/rbac.decorators.js';
 import type { Access } from '../rbac/access.js';
 import { TaskCommentsService } from './task-comments.service.js';
 import { TaskAttachmentsService } from './task-attachments.service.js';
-import { COMMENT_BODY_MAX_LENGTH, MAX_ATTACHMENT_BYTES } from './task-rules.js';
-
-const COMMENT_NOT_VISIBLE = 'No such task in your tenant, or you cannot see it.';
+import { MAX_ATTACHMENT_BYTES } from './task-rules.js';
+import { CommentListQueryDto } from './tasks.dto.js';
 
 export class CreateCommentDto {
   @IsString()
@@ -39,11 +38,14 @@ export class CommentListResponse {
 
 export class CreateAttachmentDto {
   @IsString()
+  @MaxLength(500)
   fileName!: string;
 
   @IsString()
+  @MaxLength(200)
   contentType!: string;
 
+  @IsInt()
   @Min(1)
   @Max(MAX_ATTACHMENT_BYTES)
   sizeBytes!: number;
@@ -56,6 +58,7 @@ export class AttachmentResponse {
   contentType!: string;
   sizeBytes!: number;
   objectKey!: string;
+  uploadUrl!: string | null;
   uploadedById!: string;
   deletedAt!: string | null;
   createdAt!: string;
@@ -87,7 +90,7 @@ export class TaskCommentsController {
     @CurrentUser() user: AuthContext,
     @CurrentAccess() access: Access,
     @Param('taskId') taskId: string,
-    @Query() query: { limit?: string; cursor?: string },
+    @Query() query: CommentListQueryDto,
   ): Promise<CommentListResponse> {
     return this.service.list(user, access, taskId, query);
   }
@@ -136,6 +139,7 @@ export class TaskAttachmentsController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<AttachmentResponse> {
+    response.setHeader('Cache-Control', 'no-store');
     return this.service.register(user, access, taskId, body, requestMeta(request, response));
   }
 
