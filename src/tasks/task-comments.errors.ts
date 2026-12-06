@@ -42,6 +42,12 @@ export class AttachmentLimitError extends DomainError {
   }
 }
 
+export class S3UnavailableError extends DomainError {
+  constructor() {
+    super({ status: 503, code: 'object-storage-unavailable', title: 'Object storage is not configured.' });
+  }
+}
+
 export class AttachmentNotFoundError extends DomainError {
   constructor() {
     super({ status: 404, code: 'attachment-not-found', title: 'This attachment no longer exists.' });

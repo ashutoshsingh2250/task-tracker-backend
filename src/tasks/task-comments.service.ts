@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { AuthContext, RequestMeta } from '../auth/auth-context.js';
 import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
@@ -15,10 +15,27 @@ import {
 } from './task-comments.errors.js';
 import { writeAudit } from '../audit/audit.repository.js';
 import { Clock } from '../common/clock.js';
+import { RequestValidationError } from '../common/problems.js';
 import { codePointLength, COMMENT_BODY_MAX_LENGTH, COMMENT_RATE_LIMIT_PER_MINUTE } from './task-rules.js';
 
 const COMMENT_ACTIVITY_TYPE = 'COMMENTED' as const;
 const ONE_MINUTE = 60_000;
+
+/** Resolve `@[uuid]` mentions to active users in the current tenant. */
+async function resolveMentions(tx: TenantTransaction, tenantId: string, body: string): Promise<string[]> {
+  const candidates = [...body.matchAll(/@\[([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/gi)]
+    .map((match) => match[1].toLowerCase());
+  const unique = [...new Set(candidates)];
+  if (unique.length === 0) {
+    return [];
+  }
+  const active = await tx.user.findMany({
+    where: { tenantId, id: { in: unique }, status: 'ACTIVE' },
+    select: { id: true },
+  });
+  const activeIds = new Set(active.map((user) => user.id));
+  return unique.filter((id) => activeIds.has(id));
+}
 
 export interface CommentView {
   id: string;
@@ -51,7 +68,9 @@ export class TaskCommentsService {
         throw new TaskArchivedError();
       }
       const bodyValue = checkBody(body);
+      const mentionedUserIds = await resolveMentions(tx, user.tenantId, bodyValue);
       const now = this.clock.now();
+      await this.rateLimit(tx, user.tenantId, user.userId, taskId, now);
       const row = await tx.taskComment.create({
         data: {
           id: randomUUID(),
@@ -59,13 +78,12 @@ export class TaskCommentsService {
           taskId,
           authorId: user.userId,
           body: bodyValue,
-          mentionedUserIds: [],
+          mentionedUserIds,
           createdAt: now,
           updatedAt: now,
         },
         select: { id: true, createdAt: true, updatedAt: true },
       });
-      await this.rateLimit(tx, user.tenantId, user.userId, taskId);
       await this.repo.insertActivities(tx, [activity(user.tenantId, taskId, user.userId, now)]);
       await writeAudit(tx, {
         tenantId: user.tenantId,
@@ -77,7 +95,7 @@ export class TaskCommentsService {
         after: { commentId: row.id, bodyLength: codePointLength(bodyValue) },
         meta,
       });
-      return { id: row.id, taskId, authorId: user.userId, body: bodyValue, mentionedUserIds: [], deletedAt: null, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
+      return { id: row.id, taskId, authorId: user.userId, body: bodyValue, mentionedUserIds, deletedAt: null, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
     });
   }
 
@@ -86,10 +104,10 @@ export class TaskCommentsService {
       await this.tasks.visible(tx, access, taskId);
       const page = pageRequest(query);
       const rows = await this.repo.listComments(tx, taskId, page.limit, page.after);
-      const items = rows.map(toView);
-      const hasMore = items.length > page.limit;
-      if (hasMore) items.pop();
-      const nextCursor = hasMore ? encodeCursor(rows[rows.length - 1]) : null;
+      const hasMore = rows.length > page.limit;
+      const pageRows = hasMore ? rows.slice(0, page.limit) : rows;
+      const items = pageRows.map(toView);
+      const nextCursor = hasMore ? encodeCursor(pageRows[pageRows.length - 1]) : null;
       return { items, nextCursor };
     });
   }
@@ -111,10 +129,11 @@ export class TaskCommentsService {
         throw new CommentNotEditableError();
       }
       const bodyValue = checkBody(body);
+      const mentionedUserIds = await resolveMentions(tx, user.tenantId, bodyValue);
       const now = this.clock.now();
       const updated = await tx.taskComment.update({
         where: { id: commentId },
-        data: { body: bodyValue, updatedAt: now },
+        data: { body: bodyValue, mentionedUserIds, updatedAt: now },
         select: { id: true, taskId: true, authorId: true, body: true, mentionedUserIds: true, deletedAt: true, createdAt: true, updatedAt: true },
       });
       await this.repo.insertActivities(tx, [activity(user.tenantId, existing.taskId, user.userId, now)]);
@@ -164,9 +183,10 @@ export class TaskCommentsService {
     });
   }
 
-  private async rateLimit(tx: TenantTransaction, tenantId: string, userId: string, taskId: string): Promise<void> {
-    const since = new Date(this.clock.now().getTime() - ONE_MINUTE);
-    const count = await tx.taskComment.count({ where: { tenantId: tenantId as unknown as string, authorId: userId, taskId, createdAt: { gte: since } } });
+  private async rateLimit(tx: TenantTransaction, tenantId: string, userId: string, taskId: string, now: Date): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`task-comments:${tenantId}:${userId}:${taskId}`}, 0))`;
+    const since = new Date(now.getTime() - ONE_MINUTE);
+    const count = await tx.taskComment.count({ where: { tenantId, authorId: userId, taskId, createdAt: { gte: since } } });
     if (count >= COMMENT_RATE_LIMIT_PER_MINUTE) {
       throw new CommentRateLimitError();
     }
@@ -201,20 +221,39 @@ function encodeCursor(row: { createdAt: Date; id: string }): string {
   return Buffer.from(JSON.stringify({ createdAt: row.createdAt.toISOString(), id: row.id })).toString('base64url');
 }
 
+const COMMENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function invalidCommentPage(field: 'cursor' | 'limit'): RequestValidationError {
+  const message = field === 'cursor' ? 'Use the nextCursor from the previous page.' : 'Must be a whole number from 1 to 100.';
+  return new RequestValidationError([{ field, messages: [message] }]);
+}
+
 function pageRequest(query: { limit?: string; cursor?: string }): { limit: number; after: { createdAt: Date; id: string } | null } {
-  const limit = Math.min(Number(query.limit ?? 50), 100);
+  let limit = 50;
+  if (query.limit !== undefined) {
+    if (!/^(?:[1-9]\d?|100)$/.test(query.limit)) {
+      throw invalidCommentPage('limit');
+    }
+    limit = Number(query.limit);
+  }
   let after: { createdAt: Date; id: string } | null = null;
   if (query.cursor) {
     try {
-      const value = JSON.parse(Buffer.from(query.cursor, 'base64url').toString('utf8'));
-      if (value.createdAt && value.id) {
-        after = { createdAt: new Date(value.createdAt), id: value.id };
+      const value: unknown = JSON.parse(Buffer.from(query.cursor, 'base64url').toString('utf8'));
+      if (typeof value === 'object' && value !== null && 'createdAt' in value && 'id' in value && typeof value.createdAt === 'string' && typeof value.id === 'string' && COMMENT_UUID.test(value.id)) {
+        const createdAt = new Date(value.createdAt);
+        if (!Number.isNaN(createdAt.getTime())) {
+          after = { createdAt, id: value.id };
+        }
       }
     } catch {
-      // ignore invalid cursor
+      // reported below
+    }
+    if (!after) {
+      throw invalidCommentPage('cursor');
     }
   }
-  return { limit: limit + 1, after };
+  return { limit, after };
 }
 
 function checkBody(raw: string): string {

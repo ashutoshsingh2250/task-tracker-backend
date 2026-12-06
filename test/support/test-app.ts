@@ -36,6 +36,7 @@ import { type Env, parseEnv } from '../../src/config/env.js';
 import type { Secrets } from '../../src/config/secrets.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { AttemptLimiter } from '../../src/rate-limit/attempt-limiter.js';
+import { ATTACHMENT_PRESIGNER } from '../../src/tasks/task-attachments.service.js';
 
 export const TEST_ORIGIN = 'http://app.test';
 
@@ -264,6 +265,11 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
       inject: [PrismaService, UsersRepository],
       factory: (prisma: PrismaService, repo: UsersRepository) =>
         new InlineInvitationDispatcher(new InvitationService(prisma, repo, clock, env, invitationSender), invitationJobs),
+    })
+    .overrideProvider(ATTACHMENT_PRESIGNER)
+    .useValue({
+      available: true,
+      presignUpload: (objectKey: string) => Promise.resolve({ uploadUrl: `https://storage.test/${encodeURIComponent(objectKey)}?signature=test`, objectKey }),
     });
   const recompute = new RecomputeRecorder();
   const selfies = new MemorySelfieStorage();

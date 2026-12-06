@@ -1,7 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { AuthContext, RequestMeta } from '../auth/auth-context.js';
-import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import type { Access } from '../rbac/access.js';
 import { TaskAccessService } from './task-access.service.js';
 import { TasksRepository } from './tasks.repository.js';
@@ -11,12 +11,27 @@ import { invalidField } from '../org/org-common.js';
 import {
   AttachmentLimitError,
   AttachmentNotFoundError,
+  S3UnavailableError,
   TaskArchivedError,
 } from './task-comments.errors.js';
 import {
   MAX_ATTACHMENTS_PER_TASK,
   MAX_ATTACHMENT_BYTES,
 } from './task-rules.js';
+import { getS3Presigner, type PresignedUpload } from './s3-storage.js';
+import { ENV, SECRETS } from '../config/config.module.js';
+import type { Env } from '../config/env.js';
+import type { Secrets } from '../config/secrets.js';
+
+export const ATTACHMENT_PRESIGNER = Symbol('ATTACHMENT_PRESIGNER');
+
+export function provideAttachmentPresigner() {
+  return {
+    provide: ATTACHMENT_PRESIGNER,
+    useFactory: (_env: Env, _secrets: Secrets) => getS3Presigner(_env, _secrets),
+    inject: [ENV, SECRETS],
+  };
+}
 
 export interface RegisterAttachmentInput {
   fileName: string;
@@ -31,6 +46,7 @@ export interface AttachmentView {
   contentType: string;
   sizeBytes: number;
   objectKey: string;
+  uploadUrl: string | null;
   uploadedById: string;
   deletedAt: string | null;
   createdAt: string;
@@ -43,13 +59,12 @@ export interface AttachmentView {
  */
 @Injectable()
 export class TaskAttachmentsService {
-  private readonly logger = new Logger(TaskAttachmentsService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly repo: TasksRepository,
     private readonly tasks: TaskAccessService,
     private readonly clock: Clock,
+    @Inject(ATTACHMENT_PRESIGNER) private readonly presigner: { available: boolean; presignUpload: (key: string, contentType: string, sizeBytes: number) => Promise<PresignedUpload> },
   ) {}
 
   register(user: AuthContext, access: Access, taskId: string, input: RegisterAttachmentInput, meta: RequestMeta): Promise<AttachmentView> {
@@ -83,13 +98,17 @@ export class TaskAttachmentsService {
         tenantId: user.tenantId,
         actorType: 'USER',
         actorId: user.userId,
-        action: 'task.attachment.uploaded',
+        action: 'task.attachment.registered',
         entityType: 'Task',
         entityId: task.id,
         after: { attachmentId: id, fileName: input.fileName, sizeBytes: input.sizeBytes },
         meta,
       });
-      return toView(row);
+      if (!this.presigner.available) {
+        throw new S3UnavailableError();
+      }
+      const { uploadUrl } = await this.presigner.presignUpload(objectKey, input.contentType, input.sizeBytes);
+      return { ...toView(row), uploadUrl };
     });
   }
 
@@ -139,6 +158,7 @@ function toView(row: { id: string; taskId: string; fileName: string; contentType
     contentType: row.contentType,
     sizeBytes: row.sizeBytes,
     objectKey: row.objectKey,
+    uploadUrl: null,
     uploadedById: row.uploadedById,
     deletedAt: row.deletedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
