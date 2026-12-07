@@ -20,6 +20,11 @@ const TASK_SELECT = {
   startAt: true,
   dueAt: true,
   completedAt: true,
+  recurrenceRule: true,
+  recurrenceTimeZone: true,
+  recurrenceSourceId: true,
+  recurrenceDate: true,
+  lastReminderLocalDate: true,
   sortOrder: true,
   version: true,
   deletedAt: true,
@@ -44,6 +49,11 @@ export interface TaskSummaryRow {
   startAt: Date | null;
   dueAt: Date | null;
   completedAt: Date | null;
+  recurrenceRule: string | null;
+  recurrenceTimeZone: string | null;
+  recurrenceSourceId: string | null;
+  recurrenceDate: Date | null;
+  lastReminderLocalDate: Date | null;
   sortOrder: number;
   version: number;
   deletedAt: Date | null;
@@ -64,6 +74,11 @@ export interface NewTask {
   startAt: Date | null;
   dueAt: Date | null;
   completedAt: Date | null;
+  recurrenceRule?: string | null;
+  recurrenceTimeZone?: string | null;
+  recurrenceSourceId?: string | null;
+  recurrenceDate?: Date | null;
+  lastReminderLocalDate?: Date | null;
   sortOrder: number;
   createdAt: Date;
 }
@@ -77,6 +92,11 @@ export interface TaskChange {
   startAt?: Date | null;
   dueAt?: Date | null;
   completedAt?: Date | null;
+  recurrenceRule?: string | null;
+  recurrenceTimeZone?: string | null;
+  recurrenceSourceId?: string | null;
+  recurrenceDate?: Date | null;
+  lastReminderLocalDate?: Date | null;
   sortOrder?: number;
   deletedAt?: Date | null;
 }
@@ -181,7 +201,7 @@ export interface AttachmentRow {
 const SUMMARY_COLUMNS = Prisma.sql`
   t.id::text AS id, t.title, t."statusId"::text AS "statusId", s.name AS "statusName", s.category::text AS category,
   t.priority::text AS priority, t."assigneeId"::text AS "assigneeId", t."creatorId"::text AS "creatorId", t."parentId"::text AS "parentId",
-  t."startAt", t."dueAt", t."completedAt", t."sortOrder", t.version, t."deletedAt", t."createdAt", t."updatedAt"`;
+  t."startAt", t."dueAt", t."completedAt", t."recurrenceRule", t."recurrenceTimeZone", t."recurrenceSourceId", t."recurrenceDate", t."lastReminderLocalDate", t."sortOrder", t.version, t."deletedAt", t."createdAt", t."updatedAt"`;
 
 /** Prisma access for tasks, statuses, watchers, and activity (deliverable 9a). Every method runs inside withTenant. */
 @Injectable()

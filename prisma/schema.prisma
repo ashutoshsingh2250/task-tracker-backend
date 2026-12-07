@@ -947,7 +947,11 @@ model Task {
   startAt        DateTime?    @db.Timestamptz
   dueAt          DateTime?    @db.Timestamptz
   completedAt    DateTime?    @db.Timestamptz
-  recurrenceRule String? // RRULE
+  recurrenceRule String? // RRULE on the recurring series master
+  recurrenceTimeZone String? // IANA zone for occurrence wall time
+  recurrenceSourceId String? @db.Uuid // generated occurrence's series master
+  recurrenceDate DateTime? @db.Date // local occurrence date, unique within the series
+  lastReminderLocalDate DateTime? @db.Date // latest local date an overdue reminder was sent
   sortOrder      Float        @default(0) // fractional board key within the status (docs/DECISIONS.md, "Kanban ordering")
   version        Int          @default(1) // optimistic concurrency: every change adds 1
   archivedAt     DateTime?    @db.Timestamptz // unused; archiving sets deletedAt
@@ -961,6 +965,8 @@ model Task {
   creator     User             @relation("taskCreator", fields: [creatorId], references: [id])
   parent      Task?            @relation("subtasks", fields: [parentId], references: [id])
   subtasks    Task[]           @relation("subtasks")
+  recurrenceSource Task?       @relation("taskRecurrence", fields: [recurrenceSourceId, tenantId], references: [id, tenantId], onDelete: Restrict)
+  recurrenceInstances Task[]   @relation("taskRecurrence")
   comments    TaskComment[]
   attachments TaskAttachment[]
   watchers    TaskWatcher[]
@@ -971,6 +977,8 @@ model Task {
   @@index([tenantId, statusId])
   @@index([tenantId, parentId])
   @@index([tenantId, creatorId, createdAt])
+  @@unique([recurrenceSourceId, recurrenceDate], map: "tasks_unique_recurrence_occurrence")
+  @@unique([id, tenantId], map: "tasks_id_tenantId_key")
   // Partial in the migration: board keys are unique among live tasks of a status.
   @@unique([statusId, sortOrder], map: "tasks_unique_sort_key")
   @@map("tasks")
@@ -1090,6 +1098,7 @@ model Notification {
   attempts  Int                 @default(0)
   lastError String?
   sentAt    DateTime?           @db.Timestamptz
+  dedupeKey String?             // worker idempotency key, unique per tenant
   readAt    DateTime?           @db.Timestamptz
   createdAt DateTime            @default(now()) @db.Timestamptz
   updatedAt DateTime            @updatedAt @db.Timestamptz
@@ -1099,6 +1108,7 @@ model Notification {
 
   @@index([tenantId, userId, createdAt])
   @@index([tenantId, status])
+  @@unique([tenantId, dedupeKey], map: "notifications_unique_dedupe_key")
   @@map("notifications")
 }
 

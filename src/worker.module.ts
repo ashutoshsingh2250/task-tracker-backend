@@ -27,6 +27,8 @@ import { PrismaModule } from './prisma/prisma.module.js';
 import { EmailInvitationSender, INVITATION_SENDER, InvitationService, USER_INVITATION_QUEUE } from './users/invitation/invitation.js';
 import { InvitationProcessor } from './users/invitation/invitation.processor.js';
 import { UsersRepository } from './users/users.repository.js';
+import { REMINDER_EMAIL_SENDER, TASK_MAINTENANCE_QUEUE, TASK_REMINDER_QUEUE, TaskMaintenanceService } from './tasks/task-maintenance.service.js';
+import { TaskMaintenanceProcessor, TaskMaintenanceScheduler, TaskReminderProcessor, taskReminderSender } from './tasks/task-maintenance.processor.js';
 
 const SMTP_TRANSPORT = Symbol('SMTP_TRANSPORT');
 
@@ -44,6 +46,8 @@ export class WorkerModule {
           { name: SECURITY_NOTICE_QUEUE },
           { name: USER_INVITATION_QUEUE },
           { name: ATTENDANCE_RECOMPUTE_QUEUE },
+          { name: TASK_MAINTENANCE_QUEUE },
+          { name: TASK_REMINDER_QUEUE },
         ),
         PrismaModule.forRoot(env.DATABASE_URL),
       ],
@@ -63,10 +67,11 @@ export class WorkerModule {
           inject: [SMTP_TRANSPORT],
           useFactory: (transport: ReturnType<typeof createSmtpTransport>) => new EmailSecurityNoticeSender(transport, env.SMTP_FROM),
         },
+        { provide: INVITATION_SENDER, inject: [SMTP_TRANSPORT], useFactory: (transport: ReturnType<typeof createSmtpTransport>) => new EmailInvitationSender(transport, env.SMTP_FROM) },
         {
-          provide: INVITATION_SENDER,
+          provide: REMINDER_EMAIL_SENDER,
           inject: [SMTP_TRANSPORT],
-          useFactory: (transport: ReturnType<typeof createSmtpTransport>) => new EmailInvitationSender(transport, env.SMTP_FROM),
+          useFactory: (transport: ReturnType<typeof createSmtpTransport>) => taskReminderSender(transport, env.SMTP_FROM),
         },
         AuthRepository,
         KeyedHasher,
@@ -82,6 +87,10 @@ export class WorkerModule {
         AttendanceDayService,
         AttendanceRecomputeProcessor,
         RecomputeSweepScheduler,
+        TaskMaintenanceService,
+        TaskMaintenanceProcessor,
+        TaskReminderProcessor,
+        TaskMaintenanceScheduler,
       ],
     };
   }

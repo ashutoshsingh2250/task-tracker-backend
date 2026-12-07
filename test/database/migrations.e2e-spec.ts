@@ -1027,6 +1027,8 @@ describe('Migrations on a fresh database', () => {
       'tasks_dates_check',
       'tasks_description_check',
       'tasks_parent_not_self_check',
+      'tasks_recurrence_master_fields_check',
+      'tasks_recurrence_source_not_self_check',
       'tasks_title_check',
       'tasks_version_check',
     ]);
@@ -1044,6 +1046,10 @@ describe('Migrations on a fresh database', () => {
       {
         name: 'tasks_tenantId_creatorId_createdAt_idx',
         definition: 'CREATE INDEX "tasks_tenantId_creatorId_createdAt_idx" ON public.tasks USING btree ("tenantId", "creatorId", "createdAt")',
+      },
+      {
+        name: 'tasks_unique_recurrence_occurrence',
+        definition: 'CREATE UNIQUE INDEX tasks_unique_recurrence_occurrence ON public.tasks USING btree ("recurrenceSourceId", "recurrenceDate")',
       },
       {
         name: 'tasks_unique_sort_key',

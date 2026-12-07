@@ -10,6 +10,7 @@ import type { Access } from '../rbac/access.js';
 import { OutOfScopeError, PermissionDeniedError } from '../rbac/rbac.errors.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { assertVersion, isEditor, ownerOf, TaskAccessService } from './task-access.service.js';
+import { recurrenceStart, RecurrenceRuleError } from './task-recurrence.js';
 import { auditTask, changesJson, type TaskChangeView, taskFields, type TaskView, taskView, type TaskWarning, updateActivities } from './task-common.js';
 import {
   checkDescription,
@@ -37,6 +38,7 @@ export interface CreateTaskInput {
   startAt?: string | null;
   dueAt?: string | null;
   parentId?: string;
+  recurrenceRule?: string | null;
 }
 
 export interface UpdateTaskInput {
@@ -48,6 +50,7 @@ export interface UpdateTaskInput {
   assigneeId?: string | null;
   startAt?: string | null;
   dueAt?: string | null;
+  recurrenceRule?: string | null;
 }
 
 export interface MoveTaskInput {
@@ -56,7 +59,7 @@ export interface MoveTaskInput {
   afterTaskId?: string | null;
 }
 
-const EDIT_FIELDS = ['title', 'description', 'priority', 'statusId', 'startAt', 'dueAt'] as const;
+const EDIT_FIELDS = ['title', 'description', 'priority', 'statusId', 'startAt', 'dueAt', 'recurrenceRule'] as const;
 
 /**
  * Task writes (PROJECT_SPEC.md Section 8.4; docs/DECISIONS.md, "Tasks core (deliverable 9a)"). Every change
@@ -100,7 +103,11 @@ export class TasksService {
       const parentId = input.parentId ?? null;
       if (parentId !== null) {
         await this.checkParent(tx, access, parentId);
+        if (input.recurrenceRule) {
+          throw invalidField('recurrenceRule', 'Subtasks cannot recur.');
+        }
       }
+      const recurrence = await this.checkRecurrence(tx, ctx.tenantId, ctx.userId, parentId, input.recurrenceRule ?? null, dueAt ?? startAt ?? now);
       const task = await this.repo.createTask(tx, {
         id: randomUUID(),
         tenantId: ctx.tenantId,
@@ -114,6 +121,8 @@ export class TasksService {
         startAt,
         dueAt,
         completedAt: status.category === 'DONE' ? now : null,
+        recurrenceRule: recurrence?.rule ?? null,
+        recurrenceTimeZone: recurrence?.timeZone ?? null,
         sortOrder: sortKeyBetween(await this.repo.lastKey(tx, status.id, null), null)!,
         createdAt: now,
       });
@@ -174,6 +183,11 @@ export class TasksService {
       }
       if (input.dueAt !== undefined) {
         after.dueAt = toDate(input.dueAt);
+      }
+      if (input.recurrenceRule !== undefined) {
+        const recurrence = await this.checkRecurrence(tx, ctx.tenantId, ctx.userId, task.parentId, input.recurrenceRule, after.dueAt ?? after.startAt ?? task.createdAt);
+        after.recurrenceRule = recurrence?.rule ?? null;
+        after.recurrenceTimeZone = recurrence?.timeZone ?? null;
       }
       if (!datesInOrder(after.startAt, after.dueAt)) {
         throw invalidField(input.dueAt !== undefined ? 'dueAt' : 'startAt', 'Choose a due time at or after the start time.');
@@ -342,6 +356,26 @@ export class TasksService {
 
   // ------------------------------------------------------------ helpers
 
+  private async checkRecurrence(tx: TenantTransaction, tenantId: string, creatorId: string, parentId: string | null, rule: string | null, firstAt: Date): Promise<{ rule: string; timeZone: string } | null> {
+    if (rule === null) {
+      return null;
+    }
+    if (parentId !== null) {
+      throw invalidField('recurrenceRule', 'Subtasks cannot recur.');
+    }
+    const timeZone = await this.repo.userTimezone(tx, creatorId);
+    try {
+      const normalized = rule.trim().replace(/^RRULE:/i, '');
+      recurrenceStart(normalized, timeZone, firstAt);
+      return { rule: normalized, timeZone };
+    } catch (error) {
+      if (error instanceof RecurrenceRuleError) {
+        throw invalidField('recurrenceRule', error.message);
+      }
+      throw error;
+    }
+  }
+
   private async checkDailyLimit(tx: TenantTransaction, userId: string, now: Date): Promise<void> {
     const timezone = await this.repo.userTimezone(tx, userId);
     const today = localDate(now, timezone);
@@ -500,6 +534,18 @@ function changeData(changes: readonly FieldChange[], after: ReturnType<typeof ta
         break;
       case 'completedAt':
         data.completedAt = after.completedAt;
+        break;
+      case 'recurrenceRule':
+        data.recurrenceRule = after.recurrenceRule;
+        break;
+      case 'recurrenceTimeZone':
+        data.recurrenceTimeZone = after.recurrenceTimeZone;
+        break;
+      case 'recurrenceSourceId':
+        data.recurrenceSourceId = after.recurrenceSourceId;
+        break;
+      case 'recurrenceDate':
+        data.recurrenceDate = after.recurrenceDate;
         break;
       case 'sortOrder':
         data.sortOrder = after.sortOrder;

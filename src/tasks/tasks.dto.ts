@@ -154,6 +154,12 @@ export class CreateTaskDto {
   @IsOptional()
   @IsUUID()
   parentId?: string;
+
+  @ApiPropertyOptional({ maxLength: 200, description: 'An RFC 5545 RRULE. Supported: DAILY, WEEKLY, MONTHLY; optional INTERVAL; weekly BYDAY; monthly BYMONTHDAY 1-28; COUNT or UNTIL.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  recurrenceRule?: string | null;
 }
 
 export class UpdateTaskDto {
@@ -197,6 +203,12 @@ export class UpdateTaskDto {
   @nullable
   @Instant()
   dueAt?: string | null;
+
+  @ApiPropertyOptional({ maxLength: 200, nullable: true, type: String, description: 'An RFC 5545 RRULE. Null removes recurrence from the series.' })
+  @nullable
+  @IsString()
+  @MaxLength(200)
+  recurrenceRule?: string | null;
 }
 
 export class MoveTaskDto {
@@ -381,6 +393,18 @@ export class TaskSummaryResponse {
 
   @ApiProperty({ format: 'date-time', nullable: true, type: String, description: 'Set while the task is in a DONE status.' })
   completedAt: string | null;
+
+  @ApiProperty({ nullable: true, type: String, description: 'RRULE on a series master.' })
+  recurrenceRule: string | null;
+
+  @ApiProperty({ nullable: true, type: String, description: 'Series timezone for local wall time.' })
+  recurrenceTimeZone: string | null;
+
+  @ApiProperty({ format: 'uuid', nullable: true, type: String, description: 'Series master for a generated occurrence.' })
+  recurrenceSourceId: string | null;
+
+  @ApiProperty({ format: 'date', nullable: true, description: 'Occurrence date in the series timezone.' })
+  recurrenceDate: string | null;
 
   @ApiProperty({ description: 'Due in the past and not in a DONE status.' })
   overdue: boolean;

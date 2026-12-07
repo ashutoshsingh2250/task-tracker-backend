@@ -16,6 +16,12 @@ export const COMMENT_BODY_MAX_LENGTH = 5000;
 export const COMMENT_RATE_LIMIT_PER_MINUTE = 10;
 export const MAX_ATTACHMENTS_PER_TASK = 20;
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024; // 25 MB
+export const TASK_RECURRENCE_MAX_INTERVAL = 30;
+export const TASK_RECURRENCE_MAX_COUNT = 1000;
+export const TASK_RECURRENCE_HORIZON_DAYS = 30;
+export const TASK_RECURRENCE_REMINDER_EVERY_MS = 15 * 60_000;
+export const TASK_RECURRENCE_SERIES_BATCH_SIZE = 100;
+export const TASK_OVERDUE_SWEEP_BATCH_SIZE = 100;
 
 /** Board keys start STEP apart; a new key goes halfway between its neighbours until they are closer than MIN_GAP. */
 export const SORT_KEY_STEP = 1024;
@@ -165,11 +171,15 @@ export interface TaskFields {
   startAt: Date | null;
   dueAt: Date | null;
   completedAt: Date | null;
+  recurrenceRule: string | null;
+  recurrenceTimeZone: string | null;
+  recurrenceSourceId: string | null;
+  recurrenceDate: Date | null;
   sortOrder: number;
   deletedAt: Date | null;
 }
 
-const VALUE_FIELDS = ['statusId', 'priority', 'assigneeId', 'parentId', 'startAt', 'dueAt', 'completedAt', 'deletedAt'] as const;
+const VALUE_FIELDS = ['statusId', 'priority', 'assigneeId', 'parentId', 'startAt', 'dueAt', 'completedAt', 'recurrenceRule', 'recurrenceTimeZone', 'recurrenceSourceId', 'recurrenceDate', 'deletedAt'] as const;
 const NAME_ONLY_FIELDS = ['title', 'description', 'sortOrder'] as const;
 
 /** One changed field. Text and the board key are named without values, so no title or description is stored. */

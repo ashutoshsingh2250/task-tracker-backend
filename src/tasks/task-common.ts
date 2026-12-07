@@ -27,6 +27,10 @@ export interface TaskSummaryView {
   startAt: string | null;
   dueAt: string | null;
   completedAt: string | null;
+  recurrenceRule: string | null;
+  recurrenceTimeZone: string | null;
+  recurrenceSourceId: string | null;
+  recurrenceDate: string | null;
   overdue: boolean;
   version: number;
   archivedAt: string | null;
@@ -76,6 +80,10 @@ export function summaryView(row: TaskSummaryRow, now: Date): TaskSummaryView {
     startAt: iso(row.startAt),
     dueAt: iso(row.dueAt),
     completedAt: iso(row.completedAt),
+    recurrenceRule: row.recurrenceRule,
+    recurrenceTimeZone: row.recurrenceTimeZone,
+    recurrenceSourceId: row.recurrenceSourceId,
+    recurrenceDate: iso(row.recurrenceDate),
     overdue: isOverdue(row.dueAt, row.category, now),
     version: row.version,
     archivedAt: iso(row.deletedAt),
@@ -96,6 +104,10 @@ export function taskView(task: TaskRecord, extra: { subtaskCount: number; openSu
     startAt: iso(task.startAt),
     dueAt: iso(task.dueAt),
     completedAt: iso(task.completedAt),
+    recurrenceRule: task.recurrenceRule,
+    recurrenceTimeZone: task.recurrenceTimeZone,
+    recurrenceSourceId: task.recurrenceSourceId,
+    recurrenceDate: iso(task.recurrenceDate),
     overdue: isOverdue(task.dueAt, task.status.category, now),
     version: task.version,
     archivedAt: iso(task.deletedAt),
@@ -117,6 +129,10 @@ export function taskFields(task: TaskRecord): TaskFields {
     startAt: task.startAt,
     dueAt: task.dueAt,
     completedAt: task.completedAt,
+    recurrenceRule: task.recurrenceRule,
+    recurrenceTimeZone: task.recurrenceTimeZone,
+    recurrenceSourceId: task.recurrenceSourceId,
+    recurrenceDate: task.recurrenceDate,
     sortOrder: task.sortOrder,
     deletedAt: task.deletedAt,
   };
@@ -148,6 +164,10 @@ export function auditFields(fields: TaskFields): Prisma.InputJsonObject {
     startAt: iso(fields.startAt),
     dueAt: iso(fields.dueAt),
     completedAt: iso(fields.completedAt),
+    recurrenceRule: fields.recurrenceRule,
+    recurrenceTimeZone: fields.recurrenceTimeZone,
+    recurrenceSourceId: fields.recurrenceSourceId,
+    recurrenceDate: iso(fields.recurrenceDate),
     deletedAt: iso(fields.deletedAt),
   };
 }
