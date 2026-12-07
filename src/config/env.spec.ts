@@ -24,6 +24,7 @@ describe('parseEnv', () => {
       GEO_OUTSIDE_FENCE_DEFAULT: 'FLAG',
       GEO_ACCURACY_THRESHOLD_M: 100,
       S3_REGION: 'us-east-1',
+      OFFLINE_PUNCH_MAX_AGE_MS: 604800000,
     });
   });
 
@@ -51,6 +52,13 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ ...validEnv, GEO_OUTSIDE_FENCE_DEFAULT: 'flag', GEO_ACCURACY_THRESHOLD_M: '1001' })).toThrow(
       new InvalidEnvError(['GEO_OUTSIDE_FENCE_DEFAULT', 'GEO_ACCURACY_THRESHOLD_M']),
     );
+  });
+
+  it('defaults and coerces the offline punch maximum age', () => {
+    expect(parseEnv(validEnv).OFFLINE_PUNCH_MAX_AGE_MS).toBe(604800000);
+    expect(parseEnv({ ...validEnv, OFFLINE_PUNCH_MAX_AGE_MS: '3600000' }).OFFLINE_PUNCH_MAX_AGE_MS).toBe(3600000);
+    expect(parseEnv({ ...validEnv, OFFLINE_PUNCH_MAX_AGE_MS: '' }).OFFLINE_PUNCH_MAX_AGE_MS).toBe(604800000);
+    expect(() => parseEnv({ ...validEnv, OFFLINE_PUNCH_MAX_AGE_MS: '0' })).toThrow(new InvalidEnvError(['OFFLINE_PUNCH_MAX_AGE_MS']));
   });
 
   it('names every invalid variable', () => {

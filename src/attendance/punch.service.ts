@@ -33,6 +33,10 @@ export interface PunchInput {
   idempotencyKey: string;
   deviceId?: string;
   selfieKey?: string;
+  /** Set when the punch arrives via the offline sync endpoint; it stores the OFFLINE_SYNC flag. */
+  offlineSync?: boolean;
+  /** The device that captured an offline-synced punch. Recorded as untrusted evidence in the audit. */
+  device?: { deviceId: string; sequence: number; signature: string };
 }
 
 export interface PunchView {
@@ -168,6 +172,8 @@ export class PunchService {
         lastPlaced: lastCounted ? placed(lastCounted) : null,
         recentPositions: recent.map(devicePosition),
         fences: fences.map((fence) => ({ id: fence.id, lat: Number(fence.centerLat), lng: Number(fence.centerLng), radiusM: fence.radiusM })),
+        // A queued punch is scored without a clock-skew flag: its clientTime is the capture time, not the send time.
+        skipClockSkew: input.offlineSync,
         policy,
       });
 
@@ -182,10 +188,12 @@ export class PunchService {
       if (input.selfieKey && (await this.repo.selfieUsed(tx, input.selfieKey))) {
         throw invalidField('selfieKey', 'This selfie was used for another punch. Take a new one.');
       }
+      // An offline-synced punch's day follows its capture time, not the receive time; ordinary punches follow serverTime.
+      const workDateAnchor = input.offlineSync ? new Date(input.clientTime) : serverTime;
       const workDate =
         input.type === 'OUT' && lastCounted
           ? punchWorkDate(lastCounted, timezone)
-          : await this.checkInWorkDate(tx, ctx.userId, serverTime, timezone);
+          : await this.checkInWorkDate(tx, ctx.userId, workDateAnchor, timezone);
       const punch = await this.repo.insertPunch(tx, {
         tenantId: ctx.tenantId,
         userId: ctx.userId,
@@ -201,8 +209,10 @@ export class PunchService {
         deviceId: input.deviceId ?? null,
         ip: meta.ip ?? null,
         userAgent: meta.userAgent ?? null,
-        status: decision.status,
-        flags: decision.flags,
+        status: input.offlineSync && decision.status === 'ACCEPTED' ? 'FLAGGED' : decision.status,
+        // An offline-synced punch carries the OFFLINE_SYNC flag so reviewers can see it came from the queue.
+        // A punch that would have been ACCEPTED is therefore promoted to FLAGGED; a REJECTED one stays REJECTED.
+        flags: input.offlineSync ? [...decision.flags, 'OFFLINE_SYNC' as const] : decision.flags,
         rejectionReason: decision.rejection,
         idempotencyKey: input.idempotencyKey,
         selfieKey: input.selfieKey ?? null,
@@ -215,6 +225,8 @@ export class PunchService {
         entityId: punch.id,
         after: {
           ...punchAuditView(punch),
+          // The device that captured an offline-synced punch, as untrusted evidence for review.
+          device: input.offlineSync ? (input.device ?? null) : undefined,
           evaluation: decision.steps.filter((step) => step.outcome !== 'pass').map((step) => ({ step: step.step, outcome: step.outcome, reason: step.reason })),
         },
       });

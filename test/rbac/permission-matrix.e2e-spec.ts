@@ -114,6 +114,7 @@ describe('Permission matrix: every system role against every route', () => {
     expect(punchRoutes).toEqual(
       [
         'POST /attendance/punch attendance:write',
+        'POST /attendance/punches/sync attendance:write',
         'POST /attendance/selfie-uploads attendance:write',
         'POST /attendance/regularization-requests attendance:write',
         'GET /attendance/regularization-requests/mine attendance:write',

@@ -1,0 +1,2 @@
+-- AlterEnum
+ALTER TYPE "PunchFlag" ADD VALUE 'OFFLINE_SYNC';

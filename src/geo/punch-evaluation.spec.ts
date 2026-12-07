@@ -299,4 +299,10 @@ describe('evaluatePunch', () => {
     expect(decision).toMatchObject({ kind: 'save', status: 'REJECTED', rejection: 'OUTSIDE_GEOFENCE', withinGeofence: false });
     expect(decision.kind === 'save' && decision.flags).toEqual(['OUTSIDE_GEOFENCE', 'CLOCK_SKEW']);
   });
+
+  it('skips the clock-skew step for a queued punch, so the queue delay is not a device clock error', () => {
+    const decision = evaluatePunch({ ...base, clientTime: at(900), skipClockSkew: true });
+    expect(decision).toMatchObject({ kind: 'save', status: 'ACCEPTED', flags: [] });
+    expect(decision.steps.find((step) => step.step === 'clock-skew')).toMatchObject({ outcome: 'pass', flag: null });
+  });
 });

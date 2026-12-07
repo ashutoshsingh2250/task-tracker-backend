@@ -21,6 +21,8 @@ import { AttendanceViewsService } from './attendance-views.service.js';
 import { AttendanceRepository } from './attendance.repository.js';
 import { GeofencesService } from './geofences.service.js';
 import { HolidaysService } from './holidays.service.js';
+import { OfflineSyncController } from './offline-sync.controller.js';
+import { OfflineSyncService } from './offline-sync.service.js';
 import { PunchReviewService } from './punch-review.service.js';
 import { PunchController } from './punch.controller.js';
 import { PunchRepository } from './punch.repository.js';
@@ -48,6 +50,7 @@ import { ShiftsService } from './shifts.service.js';
     ShiftAssignmentsController,
     HolidaysController,
     PunchController,
+    OfflineSyncController,
     RegularizationController,
     AttendanceViewsController,
   ],
@@ -63,6 +66,7 @@ import { ShiftsService } from './shifts.service.js';
     AttendanceDayService,
     RecomputeRequests,
     PunchService,
+    OfflineSyncService,
     RegularizationRepository,
     RegularizationService,
     AttendanceViewsRepository,

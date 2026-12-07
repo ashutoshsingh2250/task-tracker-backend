@@ -310,3 +310,16 @@ export class HolidayExistsError extends DomainError {
     });
   }
 }
+
+export class OfflineSyncItemTooOldError extends DomainError {
+  constructor(maxAgeMs: number, capturedAt: string) {
+    super({
+      status: 422,
+      code: 'offline-sync-item-too-old',
+      title: 'This queued punch is too old to sync',
+      detail: `Queued punches must be captured within ${maxAgeMs} ms of the sync.`,
+      extensions: { maxAgeMs, capturedAt },
+    });
+  }
+}
+

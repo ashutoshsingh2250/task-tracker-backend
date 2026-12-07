@@ -9,7 +9,14 @@ import { type GeoPoint, haversineMeters, microDegrees } from './haversine.js';
  */
 
 export type PunchKind = 'IN' | 'OUT';
-export type PunchFlagValue = 'LOW_ACCURACY' | 'OUTSIDE_GEOFENCE' | 'CLOCK_SKEW' | 'IMPOSSIBLE_TRAVEL' | 'STATIC_LOCATION' | 'MOCK_SUSPECTED';
+export type PunchFlagValue =
+  | 'LOW_ACCURACY'
+  | 'OUTSIDE_GEOFENCE'
+  | 'CLOCK_SKEW'
+  | 'IMPOSSIBLE_TRAVEL'
+  | 'STATIC_LOCATION'
+  | 'MOCK_SUSPECTED'
+  | 'OFFLINE_SYNC';
 export type PunchStatusValue = 'ACCEPTED' | 'FLAGGED' | 'REJECTED';
 export type OutsideFencePolicyValue = 'BLOCK' | 'FLAG' | 'ALLOW';
 export type RejectionReasonValue = 'OUTSIDE_GEOFENCE' | 'NO_ACTIVE_GEOFENCE';
@@ -22,6 +29,7 @@ export const PUNCH_FLAGS: readonly PunchFlagValue[] = [
   'IMPOSSIBLE_TRAVEL',
   'STATIC_LOCATION',
   'MOCK_SUSPECTED',
+  'OFFLINE_SYNC',
 ];
 
 export type StepName =
@@ -275,6 +283,11 @@ export interface PunchEvaluationInput {
   /** Positions of the user's most recent punches, newest first. */
   recentPositions: readonly GeoPoint[];
   fences: readonly Fence[];
+  /**
+   * When true, the device clock is not compared with the server's: the clientTime is a capture time that may
+   * predate the sync by the queue delay, and the queue delay is not a clock error.
+   */
+  skipClockSkew?: boolean;
   policy: {
     outsideFencePolicy: OutsideFencePolicyValue;
     accuracyThresholdM: number;
@@ -327,7 +340,9 @@ export function evaluatePunch(input: PunchEvaluationInput): PunchDecision {
     fence.result,
     accuracyStep(input.accuracyM, policy.accuracyThresholdM),
     outsideFenceStep(policy.outsideFencePolicy, fence.withinGeofence, fence.fenceCount),
-    clockSkewStep(input.clientTime, input.serverTime, policy.clockSkewLimitMinutes),
+    input.skipClockSkew
+      ? pass('clock-skew', 'Offline-synced punch: the queue delay is not a device clock error.')
+      : clockSkewStep(input.clientTime, input.serverTime, policy.clockSkewLimitMinutes),
     impossibleTravelStep(input.lastPlaced, current, policy.impossibleTravelKmh),
     staticLocationStep(input.recentPositions, input.position),
   );

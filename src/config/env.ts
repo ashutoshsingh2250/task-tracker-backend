@@ -37,6 +37,7 @@ export const envSchema = z
     S3_REGION: z.preprocess(emptyToUndefined, z.string().regex(/^[a-z0-9-]{2,32}$/).default('us-east-1')),
     S3_ACCESS_KEY_FILE: optionalPath,
     S3_SECRET_KEY_FILE: optionalPath,
+    OFFLINE_PUNCH_MAX_AGE_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).default(604800000)),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && new URL(env.APP_BASE_URL).protocol !== 'https:') {
