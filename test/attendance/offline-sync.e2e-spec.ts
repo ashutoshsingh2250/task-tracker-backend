@@ -161,7 +161,7 @@ describe('Offline punch sync', () => {
   });
 
   it('records the device evidence in the audit, without coordinates', async () => {
-    const { user, cookie } = await employee(true);
+    const { cookie } = await employee(true);
     const now = t.clock.now();
     const key = randomUUID();
     const result = bodyOf<{ results: SyncItemResult[] }>(await sync(cookie, [item('IN', now.toISOString(), key, 7)]).expect(200)).results[0];
