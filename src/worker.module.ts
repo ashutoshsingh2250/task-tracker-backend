@@ -24,6 +24,8 @@ import { ConfigModule } from './config/config.module.js';
 import type { Env } from './config/env.js';
 import type { Secrets } from './config/secrets.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { RbacRepository } from './rbac/rbac.repository.js';
+import { ScopeService } from './rbac/scope.service.js';
 import { EmailInvitationSender, INVITATION_SENDER, InvitationService, USER_INVITATION_QUEUE } from './users/invitation/invitation.js';
 import { InvitationProcessor } from './users/invitation/invitation.processor.js';
 import { UsersRepository } from './users/users.repository.js';
@@ -96,6 +98,8 @@ export class WorkerModule {
         TaskMaintenanceProcessor,
         TaskReminderProcessor,
         TaskMaintenanceScheduler,
+        RbacRepository,
+        ScopeService,
         LeaveRepository,
         LeaveBalanceService,
         LeaveAccrualService,
@@ -105,3 +109,4 @@ export class WorkerModule {
     };
   }
 }
+

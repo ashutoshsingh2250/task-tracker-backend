@@ -24,6 +24,7 @@ describe('Attendance days', () => {
   let owner: PrismaClient;
   let tenant: Awaited<ReturnType<typeof seedTenant>>;
   let admin: string;
+  let adminUserId: string;
   let adminEmail: string;
   let dayShift: string;
   let days: AttendanceDayService;
@@ -104,6 +105,8 @@ describe('Attendance days', () => {
           endDayPart: parts.end ?? 'FULL',
           days: 1,
           status: 'APPROVED',
+          decidedAt: new Date(),
+          decidedById: adminUserId,
         },
       });
     });
@@ -141,6 +144,7 @@ describe('Attendance days', () => {
     const signedIn = await seedSignedInUser(owner, t.server, tenant, 'TENANT_ADMIN');
     adminEmail = signedIn.user.email;
     admin = signedIn.cookie;
+    adminUserId = signedIn.user.id;
     dayShift = await createShiftViaApi(t.server, admin, { startTime: '09:00', endTime: '18:00', breakMinutes: 60 });
   });
 
