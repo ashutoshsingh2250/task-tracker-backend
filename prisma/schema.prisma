@@ -874,6 +874,10 @@ model LeaveBalance {
   year        Int
   balanceDays Decimal  @db.Decimal(6, 2) // manual adjustments are recorded in audit_logs
   usedDays    Decimal  @default(0) @db.Decimal(6, 2)
+  // The two parts of balanceDays (balanceDays = creditedDays + manualDays), kept apart so the worker's
+  // accrual sweep is idempotent and manual adjustments are auditable (deliverable 10).
+  creditedDays Decimal @default(0) @db.Decimal(6, 2) // days the accrual rules have credited
+  manualDays   Decimal @default(0) @db.Decimal(6, 2) // net of manual adjustments (audit_logs)
   createdAt   DateTime @default(now()) @db.Timestamptz
   updatedAt   DateTime @updatedAt @db.Timestamptz
 

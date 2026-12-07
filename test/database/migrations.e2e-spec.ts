@@ -114,6 +114,10 @@ describe('Migrations on a fresh database', () => {
     expect(byTable.task_statuses).toEqual(['INSERT', 'SELECT', 'UPDATE']);
     expect(byTable.task_activities).toEqual(['INSERT', 'SELECT']);
     expect(byTable.task_watchers).toEqual(['DELETE', 'INSERT', 'SELECT', 'UPDATE']);
+    // Leave rows are changed, never deleted (migration 20261207120000_leave).
+    expect(byTable.leave_types).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    expect(byTable.leave_balances).toEqual(['INSERT', 'SELECT', 'UPDATE']);
+    expect(byTable.leave_requests).toEqual(['INSERT', 'SELECT', 'UPDATE']);
 
     const fullAccess = ['DELETE', 'INSERT', 'SELECT', 'UPDATE'];
     const restricted = new Set([
@@ -129,6 +133,10 @@ describe('Migrations on a fresh database', () => {
       'tasks',
       'task_statuses',
       'task_activities',
+      'task_watchers',
+      'leave_types',
+      'leave_balances',
+      'leave_requests',
       '_prisma_migrations',
     ]);
     const wrong = grants
@@ -1159,6 +1167,77 @@ describe('Migrations on a fresh database', () => {
       ).rejects.toThrow(/row-level security/);
       expect(await app.task.count({ where: { id: parent.id } })).toBe(0);
       expect(await app.taskStatus.count()).toBe(0);
+    } finally {
+      await app.$disconnect();
+    }
+  });
+
+  it('constrains the leave tables and keeps them undeletable for the app role (migration 20261207120000_leave)', async () => {
+    const { tenant, user } = await seedTenantWithPunch(owner);
+    const other = await seedTenantWithPunch(owner);
+    const tenantId = tenant.id;
+    const inTenant = <T>(fn: (tx: TenantTransaction) => Promise<T>) => runInTenant(owner, tenantId, fn);
+    const leaveType = await inTenant((tx) => tx.leaveType.create({ data: { tenantId, name: 'Sick leave', code: 'SICK', accrual: 'YEARLY', accrualDays: 12, createdAt: new Date() } }));
+    const balance = await inTenant((tx) => tx.leaveBalance.create({ data: { tenantId, userId: user.id, leaveTypeId: leaveType.id, year: 2030, balanceDays: 10, usedDays: 4, creditedDays: 8, manualDays: 2 } }));
+    const now = new Date();
+    const request = (data: Record<string, unknown>) =>
+      inTenant((tx) =>
+        tx.leaveRequest.create({
+          data: {
+            tenantId,
+            userId: user.id,
+            leaveTypeId: leaveType.id,
+            startDate: new Date('2030-05-06'),
+            endDate: new Date('2030-05-09'),
+            days: 4,
+            status: 'PENDING',
+            createdAt: now,
+            ...data,
+          },
+        }),
+      );
+
+    // The range, the day count, and the free-text limit.
+    await expect(request({ endDate: new Date('2030-05-05') })).rejects.toThrow(/leave_requests_range_check/);
+    await expect(request({ days: 0 })).rejects.toThrow(/leave_requests_days_check/);
+    await expect(request({ days: -1 })).rejects.toThrow(/leave_requests_days_check/);
+    await expect(request({ reason: 'x'.repeat(501) })).rejects.toThrow(/leave_requests_reason_check/);
+
+    // The decision state: pending carries no decision, decided carries one.
+    await expect(request({ status: 'APPROVED' })).rejects.toThrow(/leave_requests_decision_check/);
+    await expect(request({ status: 'PENDING', decidedAt: now })).rejects.toThrow(/leave_requests_decision_check/);
+    await expect(request({ status: 'PENDING', decisionNote: 'no' })).rejects.toThrow(/leave_requests_decision_check/);
+
+    // Nobody approves or rejects their own request; a cancel keeps the requester's own id.
+    await expect(request({ status: 'APPROVED', decidedAt: now, decidedById: user.id })).rejects.toThrow(/leave_requests_not_self_reviewed_check/);
+    await expect(request({ status: 'REJECTED', decidedAt: now, decidedById: user.id })).rejects.toThrow(/leave_requests_not_self_reviewed_check/);
+    await request({ status: 'CANCELLED', decidedAt: now, decidedById: user.id });
+    await expect(request({ status: 'CANCELLED' })).rejects.toThrow(/leave_requests_decision_check/);
+    const reviewerId = (await inTenant((tx) => tx.user.create({ data: { tenantId, email: `leave-reviewer-${randomUUID().slice(0, 8)}@example.test`, name: 'Test leave reviewer' } }))).id;
+    await request({ status: 'APPROVED', decidedAt: now, decidedById: reviewerId });
+    const pending = await request({});
+    await expect(inTenant((tx) => tx.leaveRequest.update({ where: { id: pending.id }, data: { status: 'APPROVED' } }))).rejects.toThrow(/leave_requests_decision_check/);
+    await expect(inTenant((tx) => tx.leaveRequest.update({ where: { id: pending.id }, data: { status: 'REJECTED', decidedAt: now, decidedById: user.id } }))).rejects.toThrow(/leave_requests_not_self_reviewed_check/);
+    await inTenant((tx) => tx.leaveRequest.update({ where: { id: pending.id }, data: { status: 'APPROVED', decidedById: reviewerId, decidedAt: now } }));
+
+    // The credit is credited days plus the manual part, and neither is ever negative.
+    await expect(inTenant((tx) => tx.leaveBalance.update({ where: { id: balance.id }, data: { creditedDays: 3, manualDays: 2 } }))).rejects.toThrow(/leave_balances_parts_sum_check/);
+    await expect(inTenant((tx) => tx.leaveBalance.update({ where: { id: balance.id }, data: { balanceDays: -1 } }))).rejects.toThrow(/leave_balances_non_negative_check/);
+    await expect(inTenant((tx) => tx.leaveBalance.update({ where: { id: balance.id }, data: { usedDays: -0.5 } }))).rejects.toThrow(/leave_balances_non_negative_check/);
+    await expect(inTenant((tx) => tx.leaveBalance.update({ where: { id: balance.id }, data: { creditedDays: -1, balanceDays: -1 } }))).rejects.toThrow(/leave_balances_parts_sum_check|leave_balances_non_negative_check/);
+
+    const app = appClient({ poolSize: 1 });
+    try {
+      await runInTenant(app, tenantId, (tx) => tx.leaveRequest.update({ where: { id: pending.id }, data: { days: 4.5 } }));
+      await expect(runInTenant(app, tenantId, (tx) => tx.leaveRequest.delete({ where: { id: pending.id } }))).rejects.toThrow(/permission denied/);
+      await expect(runInTenant(app, tenantId, (tx) => tx.leaveBalance.delete({ where: { id: balance.id } }))).rejects.toThrow(/permission denied/);
+      await expect(runInTenant(app, tenantId, (tx) => tx.leaveType.delete({ where: { id: leaveType.id } }))).rejects.toThrow(/permission denied/);
+      expect(await runInTenant(app, other.tenant.id, (tx) => tx.leaveRequest.findMany({ where: { id: pending.id } }))).toEqual([]);
+      await expect(
+        runInTenant(app, other.tenant.id, (tx) => tx.leaveRequest.create({ data: { tenantId, userId: user.id, leaveTypeId: leaveType.id, startDate: new Date('2030-05-06'), endDate: new Date('2030-05-06'), days: 1, createdAt: now } })),
+      ).rejects.toThrow(/row-level security/);
+      expect(await app.leaveRequest.count({ where: { id: pending.id } })).toBe(0);
+      expect(await app.leaveType.count()).toBe(0);
     } finally {
       await app.$disconnect();
     }

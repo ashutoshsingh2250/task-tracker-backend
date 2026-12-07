@@ -29,6 +29,10 @@ import { InvitationProcessor } from './users/invitation/invitation.processor.js'
 import { UsersRepository } from './users/users.repository.js';
 import { REMINDER_EMAIL_SENDER, TASK_MAINTENANCE_QUEUE, TASK_REMINDER_QUEUE, TaskMaintenanceService } from './tasks/task-maintenance.service.js';
 import { TaskMaintenanceProcessor, TaskMaintenanceScheduler, TaskReminderProcessor, taskReminderSender } from './tasks/task-maintenance.processor.js';
+import { LeaveAccrualService } from './leave/leave-accrual.service.js';
+import { LeaveAccrualProcessor, LEAVE_ACCRUAL_QUEUE, LeaveAccrualScheduler } from './leave/leave-accrual.processor.js';
+import { LeaveBalanceService } from './leave/leave-balance.service.js';
+import { LeaveRepository } from './leave/leave.repository.js';
 
 const SMTP_TRANSPORT = Symbol('SMTP_TRANSPORT');
 
@@ -48,6 +52,7 @@ export class WorkerModule {
           { name: ATTENDANCE_RECOMPUTE_QUEUE },
           { name: TASK_MAINTENANCE_QUEUE },
           { name: TASK_REMINDER_QUEUE },
+          { name: LEAVE_ACCRUAL_QUEUE },
         ),
         PrismaModule.forRoot(env.DATABASE_URL),
       ],
@@ -91,6 +96,11 @@ export class WorkerModule {
         TaskMaintenanceProcessor,
         TaskReminderProcessor,
         TaskMaintenanceScheduler,
+        LeaveRepository,
+        LeaveBalanceService,
+        LeaveAccrualService,
+        LeaveAccrualProcessor,
+        LeaveAccrualScheduler,
       ],
     };
   }

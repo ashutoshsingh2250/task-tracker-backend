@@ -30,6 +30,8 @@ const EXPECTED_HOLDERS: Record<string, Subject[]> = {
   'attendance:configure': ['TENANT_ADMIN', 'HR_ADMIN'],
   'geofences:write': ['TENANT_ADMIN', 'SITE_ADMIN'],
   'settings:write': ['TENANT_ADMIN'],
+  'leave:read': ['TENANT_ADMIN', 'HR_ADMIN', 'MANAGER', 'EMPLOYEE'],
+  'leave:approve': ['TENANT_ADMIN', 'HR_ADMIN', 'MANAGER'],
 };
 
 function heldBy(subject: Subject): readonly Permission[] {

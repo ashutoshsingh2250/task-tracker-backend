@@ -6,6 +6,7 @@ import { LoggerModule } from 'nestjs-pino';
 import { AttendanceModule } from './attendance/attendance.module.js';
 import { AuthGuard } from './auth/auth.guard.js';
 import { AuthModule } from './auth/auth.module.js';
+import { LeaveModule } from './leave/leave.module.js';
 import { OriginGuard } from './auth/origin.guard.js';
 import { loggerParams } from './common/logger.js';
 import { OrgModule } from './org/org.module.js';
@@ -55,6 +56,7 @@ export class AppModule {
         UsersModule,
         AttendanceModule,
         TasksModule,
+        LeaveModule,
       ],
       // Global guards run in this order: the CSRF origin check, the rate limit, the session, then permissions.
       providers: [
