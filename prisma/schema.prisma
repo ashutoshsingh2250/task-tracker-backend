@@ -78,6 +78,7 @@ enum PunchFlag {
   IMPOSSIBLE_TRAVEL
   STATIC_LOCATION
   MOCK_SUSPECTED
+  OFFLINE_SYNC // a punch replayed by the offline sync endpoint (docs/API.md, "Offline queue contract")
 }
 
 enum AttendanceStatus {
