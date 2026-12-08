@@ -21,6 +21,7 @@ import { PermissionGuard } from './rbac/permission.guard.js';
 import { RbacModule } from './rbac/rbac.module.js';
 import { RedisModule } from './redis/redis.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
+import { TimesheetsModule } from './timesheets/timesheets.module.js';
 import { UsersModule } from './users/users.module.js';
 
 export const DEFAULT_RATE_LIMIT = { ttl: 60_000, limit: 120 };
@@ -56,6 +57,7 @@ export class AppModule {
         UsersModule,
         AttendanceModule,
         TasksModule,
+        TimesheetsModule,
         LeaveModule,
       ],
       // Global guards run in this order: the CSRF origin check, the rate limit, the session, then permissions.
