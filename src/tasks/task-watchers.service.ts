@@ -12,6 +12,7 @@ import { ScopeService } from '../rbac/scope.service.js';
 import { TaskAccessService } from './task-access.service.js';
 import { TaskArchivedError, WatcherCannotSeeTaskError } from './tasks.errors.js';
 import { TasksRepository } from './tasks.repository.js';
+import { NotificationEventService } from '../notifications/notification-delivery.js';
 
 export interface TaskWatcherView {
   userId: string;
@@ -33,6 +34,7 @@ export class TaskWatchersService {
     private readonly scope: ScopeService,
     private readonly accessService: AccessService,
     private readonly clock: Clock,
+    private readonly notifications: NotificationEventService,
   ) {}
 
   list(ctx: AuthContext, access: Access, taskId: string, query: { limit?: string; cursor?: string }): Promise<Page<TaskWatcherView>> {
@@ -49,8 +51,8 @@ export class TaskWatchersService {
   }
 
   /** Idempotent: watching a task already watched changes nothing. */
-  add(ctx: AuthContext, access: Access, taskId: string, userId: string, meta: RequestMeta): Promise<void> {
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+  async add(ctx: AuthContext, access: Access, taskId: string, userId: string, meta: RequestMeta): Promise<void> {
+    const jobs = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
       const task = await this.tasks.visible(tx, access, taskId);
       if (task.deletedAt !== null) {
         throw new TaskArchivedError();
@@ -65,10 +67,19 @@ export class TaskWatchersService {
           throw new WatcherCannotSeeTaskError();
         }
       }
+      let dispatchJobs: import('../notifications/notification-delivery.js').DeliveryJob[] = [];
       if (await this.repo.addWatcher(tx, { tenantId: ctx.tenantId, taskId, userId, createdAt: this.clock.now() })) {
         await this.record(tx, ctx, taskId, userId, 'added', meta);
+        if (userId !== ctx.userId) {
+          const recipient = await tx.user.findFirst({ where: { tenantId: ctx.tenantId, id: userId, status: 'ACTIVE' }, select: { id: true, email: true, locale: true, notificationPrefs: true } });
+          if (recipient) {
+            dispatchJobs = await this.notifications.create(tx, { tenantId: ctx.tenantId, recipients: [{ userId: recipient.id, email: recipient.email, locale: recipient.locale, notificationPrefs: recipient.notificationPrefs }], type: 'task_watcher_added', payload: { taskId }, dedupeKey: `task:${taskId}:watcher:${recipient.id}:added` });
+          }
+        }
       }
+      return dispatchJobs;
     });
+    await this.notifications.dispatchAfterCommit(ctx.tenantId, jobs);
   }
 
   /** Idempotent: removing someone who does not watch changes nothing. */

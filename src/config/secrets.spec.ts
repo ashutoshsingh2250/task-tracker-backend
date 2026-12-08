@@ -57,6 +57,18 @@ describe('loadSecrets', () => {
     expect(secrets.smtpAuth).toEqual({ user: 'mailer', pass: 'example-pass' });
   });
 
+  it('reads the Web Push VAPID private key from its secret file', () => {
+    expect(loadSecrets(env({})).webPushVapidPrivateKey).toBeUndefined();
+    const secrets = loadSecrets(env({ WEB_PUSH_VAPID_PRIVATE_KEY_FILE: file('vapid', 'private-key-material') }));
+    expect(secrets.webPushVapidPrivateKey).toBe('private-key-material');
+  });
+
+  it('reads the Web Push VAPID private key from its secret file', () => {
+    expect(loadSecrets(env({})).webPushVapidPrivateKey).toBeUndefined();
+    const secrets = loadSecrets(env({ WEB_PUSH_VAPID_PRIVATE_KEY_FILE: file('vapid', 'private-key-material') }));
+    expect(secrets.webPushVapidPrivateKey).toBe('private-key-material');
+  });
+
   it('reads S3 credentials when both files are set', () => {
     expect(loadSecrets(env({})).s3Credentials).toBeUndefined();
     const secrets = loadSecrets(env({ S3_ACCESS_KEY_FILE: file('s3a', 'example-access\n'), S3_SECRET_KEY_FILE: file('s3s', 'example-secret') }));

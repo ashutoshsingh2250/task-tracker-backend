@@ -1,4 +1,4 @@
-import { BullModule } from '@nestjs/bullmq';
+import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { ENV, SECRETS } from '../config/config.module.js';
@@ -35,13 +35,16 @@ import { RegularizationService } from './regularization.service.js';
 import { createSelfieStorage, SelfieStorage } from './selfie-storage.js';
 import { ShiftAssignmentsService } from './shift-assignments.service.js';
 import { ShiftsService } from './shifts.service.js';
+import { NotificationDispatchService, NotificationEventService, EMAIL_NOTIFICATION_QUEUE, PUSH_NOTIFICATION_QUEUE } from '../notifications/notification-delivery.js';
+import type { DeliveryJob } from '../notifications/notification-delivery.js';
+import type { Queue } from 'bullmq';
 
 /**
  * Attendance (PROJECT_SPEC.md Section 8.3): configuration (policies, geofences, shifts, assignments,
  * holidays), punching, and regularization. Day recomputes run in the worker.
  */
 @Module({
-  imports: [AuthModule, RbacModule, BullModule.registerQueue({ name: ATTENDANCE_RECOMPUTE_QUEUE })],
+  imports: [AuthModule, RbacModule, BullModule.registerQueue({ name: ATTENDANCE_RECOMPUTE_QUEUE }, { name: EMAIL_NOTIFICATION_QUEUE }, { name: PUSH_NOTIFICATION_QUEUE })],
   controllers: [
     AttendancePolicyController,
     SiteAttendancePolicyController,
@@ -63,6 +66,8 @@ import { ShiftsService } from './shifts.service.js';
     HolidaysService,
     PunchRepository,
     RecomputeRepository,
+    { provide: NotificationDispatchService, inject: [getQueueToken(EMAIL_NOTIFICATION_QUEUE), getQueueToken(PUSH_NOTIFICATION_QUEUE)], useFactory: (email: Queue<DeliveryJob>, push: Queue<DeliveryJob>) => new NotificationDispatchService(email, push) },
+    NotificationEventService,
     AttendanceDayService,
     RecomputeRequests,
     PunchService,

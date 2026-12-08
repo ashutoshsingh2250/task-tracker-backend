@@ -7,6 +7,8 @@ export interface Secrets {
   /** AES-256-GCM key for TOTP secrets. */
   mfaEncryptionKey: Buffer;
   smtpAuth?: { user: string; pass: string };
+  /** Web Push VAPID private key. */
+  webPushVapidPrivateKey?: string;
   s3Credentials?: { accessKeyId: string; secretAccessKey: string };
 }
 
@@ -55,6 +57,10 @@ export function loadSecrets(env: Env): Secrets {
       ? { user: readSecret('SMTP_USER_FILE', env.SMTP_USER_FILE), pass: readSecret('SMTP_PASS_FILE', env.SMTP_PASS_FILE) }
       : undefined;
 
+  const webPushVapidPrivateKey = env.WEB_PUSH_VAPID_PRIVATE_KEY_FILE
+    ? readSecret('WEB_PUSH_VAPID_PRIVATE_KEY_FILE', env.WEB_PUSH_VAPID_PRIVATE_KEY_FILE)
+    : undefined;
+
   const s3Credentials =
     env.S3_ACCESS_KEY_FILE && env.S3_SECRET_KEY_FILE
       ? {
@@ -63,5 +69,5 @@ export function loadSecrets(env: Env): Secrets {
         }
       : undefined;
 
-  return { sessionSecret, mfaEncryptionKey, smtpAuth, s3Credentials };
+  return { sessionSecret, mfaEncryptionKey, smtpAuth, webPushVapidPrivateKey, s3Credentials };
 }

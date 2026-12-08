@@ -30,6 +30,7 @@ import { SelfieStorageUnavailableError, ViewLimitError } from './attendance.erro
 import { PunchRepository } from './punch.repository.js';
 import { type StoredDayView, storedDayView } from './regularization.service.js';
 import { SELFIE_VIEW_TTL_SECONDS, SelfieStorage } from './selfie-storage.js';
+import { NotificationEventService } from '../notifications/notification-delivery.js';
 
 /** Views per viewer in any VIEW_WINDOW_MINUTES, counted in the database (attendance_view_events). */
 export const VIEW_LIMITS: Record<AttendanceViewKind, number> = { SELFIE: 30, MAP: 60 };
@@ -116,6 +117,7 @@ export class AttendanceViewsService {
     private readonly days: AttendanceDayService,
     private readonly scope: ScopeService,
     private readonly clock: Clock,
+    private readonly notifications: NotificationEventService,
     @Inject(SelfieStorage) private readonly selfies: SelfieStorage,
   ) {}
 

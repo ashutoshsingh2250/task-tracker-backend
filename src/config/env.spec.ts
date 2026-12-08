@@ -25,6 +25,9 @@ describe('parseEnv', () => {
       GEO_ACCURACY_THRESHOLD_M: 100,
       S3_REGION: 'us-east-1',
       OFFLINE_PUNCH_MAX_AGE_MS: 604800000,
+      WEB_PUSH_VAPID_PUBLIC_KEY: undefined,
+      WEB_PUSH_VAPID_PRIVATE_KEY_FILE: undefined,
+      WEB_PUSH_VAPID_SUBJECT: undefined,
     });
   });
 
@@ -59,6 +62,22 @@ describe('parseEnv', () => {
     expect(parseEnv({ ...validEnv, OFFLINE_PUNCH_MAX_AGE_MS: '3600000' }).OFFLINE_PUNCH_MAX_AGE_MS).toBe(3600000);
     expect(parseEnv({ ...validEnv, OFFLINE_PUNCH_MAX_AGE_MS: '' }).OFFLINE_PUNCH_MAX_AGE_MS).toBe(604800000);
     expect(() => parseEnv({ ...validEnv, OFFLINE_PUNCH_MAX_AGE_MS: '0' })).toThrow(new InvalidEnvError(['OFFLINE_PUNCH_MAX_AGE_MS']));
+  });
+
+  it('requires all Web Push VAPID values together', () => {
+    const vapid = {
+      WEB_PUSH_VAPID_PUBLIC_KEY: 'public-key',
+      WEB_PUSH_VAPID_PRIVATE_KEY_FILE: '/run/secrets/web_push_private_key',
+      WEB_PUSH_VAPID_SUBJECT: 'mailto:admin@example.com',
+    };
+    expect(parseEnv({ ...validEnv, ...vapid })).toMatchObject(vapid);
+    expect(parseEnv({ ...validEnv, WEB_PUSH_VAPID_PUBLIC_KEY: '', WEB_PUSH_VAPID_PRIVATE_KEY_FILE: '', WEB_PUSH_VAPID_SUBJECT: '' }).WEB_PUSH_VAPID_PUBLIC_KEY).toBeUndefined();
+    expect(() => parseEnv({ ...validEnv, WEB_PUSH_VAPID_PUBLIC_KEY: vapid.WEB_PUSH_VAPID_PUBLIC_KEY })).toThrow(
+      new InvalidEnvError(['WEB_PUSH_VAPID_PRIVATE_KEY_FILE', 'WEB_PUSH_VAPID_SUBJECT']),
+    );
+    expect(() => parseEnv({ ...validEnv, WEB_PUSH_VAPID_PUBLIC_KEY: vapid.WEB_PUSH_VAPID_PUBLIC_KEY, WEB_PUSH_VAPID_PRIVATE_KEY_FILE: vapid.WEB_PUSH_VAPID_PRIVATE_KEY_FILE })).toThrow(
+      new InvalidEnvError(['WEB_PUSH_VAPID_SUBJECT']),
+    );
   });
 
   it('names every invalid variable', () => {

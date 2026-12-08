@@ -28,6 +28,7 @@ import {
 } from './task-rules.js';
 import { ParentArchivedError, SubtaskLimitError, TaskArchivedError, TaskDailyLimitError, TaskNotEditableError, TaskVersionConflictError } from './tasks.errors.js';
 import { type TaskChange, type TaskRecord, TasksRepository } from './tasks.repository.js';
+import { NotificationEventService } from '../notifications/notification-delivery.js';
 
 export interface CreateTaskInput {
   title: string;
@@ -76,13 +77,14 @@ export class TasksService {
     private readonly tasks: TaskAccessService,
     private readonly scope: ScopeService,
     private readonly clock: Clock,
+    private readonly notifications: NotificationEventService,
   ) {}
 
   /**
    * The creator and the assignee watch the new task. At most MAX_TASKS_PER_DAY creations per user per local
    * day, counted in the database under the creator's lock (no Redis).
    */
-  create(ctx: AuthContext, access: Access, input: CreateTaskInput, meta: RequestMeta): Promise<TaskChangeView> {
+  async create(ctx: AuthContext, access: Access, input: CreateTaskInput, meta: RequestMeta): Promise<TaskChangeView> {
     const title = checked('title', checkTitle(input.title));
     const description = checked('description', checkDescription(input.description ?? null));
     const startAt = toDate(input.startAt);
@@ -90,7 +92,7 @@ export class TasksService {
     if (!datesInOrder(startAt, dueAt)) {
       throw invalidField('dueAt', 'Choose a due time at or after the start time.');
     }
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+    const result = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
       const now = this.clock.now();
       await this.repo.lockCreator(tx, ctx.userId);
       await this.checkDailyLimit(tx, ctx.userId, now);
@@ -133,8 +135,12 @@ export class TasksService {
       const changes = initialChanges(taskFields(task));
       await this.record(tx, ctx, task.id, [{ type: 'CREATED', changes }], now);
       await auditTask(tx, { tenantId: ctx.tenantId, actorId: ctx.userId, action: 'task.created', taskId: task.id, after: taskFields(task), changes, meta });
-      return this.changeView(tx, ctx.userId, task, [], now);
+      const recipientIds = assigneeId !== null && assigneeId !== ctx.userId ? [assigneeId] : [];
+      const notificationJobs = await this.createTaskNotifications(tx, ctx.tenantId, recipientIds, 'task_assigned', `task:${task.id}:assigned:${assigneeId ?? 'none'}`, { taskId: task.id });
+      return { view: await this.changeView(tx, ctx.userId, task, [], now), jobs: notificationJobs };
     });
+    await this.notifications.dispatchAfterCommit(ctx.tenantId, result.jobs);
+    return result.view;
   }
 
   get(ctx: AuthContext, access: Access, taskId: string): Promise<TaskView> {
@@ -149,11 +155,11 @@ export class TasksService {
    * the new assignee (yourself at any scope), and either being an editor or tasks:assign covering the current
    * owner. A status change puts the task at the end of the new column.
    */
-  update(ctx: AuthContext, access: Access, taskId: string, input: UpdateTaskInput, meta: RequestMeta): Promise<TaskChangeView> {
+  async update(ctx: AuthContext, access: Access, taskId: string, input: UpdateTaskInput, meta: RequestMeta): Promise<TaskChangeView> {
     requireSomeField(input, [...EDIT_FIELDS, 'assigneeId']);
     const title = input.title === undefined ? undefined : checked('title', checkTitle(input.title));
     const description = input.description === undefined ? undefined : checked('description', checkDescription(input.description));
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+    const result = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
       const now = this.clock.now();
       if (input.statusId !== undefined) {
         await this.repo.lockColumn(tx, input.statusId);
@@ -204,7 +210,7 @@ export class TasksService {
       }
       const changes = fieldChanges(before, after);
       if (changes.length === 0) {
-        return this.changeView(tx, ctx.userId, task, [], now);
+        return { view: await this.changeView(tx, ctx.userId, task, [], now), jobs: [] as import('../notifications/notification-delivery.js').DeliveryJob[] };
       }
       const updated = await this.apply(tx, task, changeData(changes, after));
       if (updated.assigneeId !== null && updated.assigneeId !== task.assigneeId) {
@@ -212,8 +218,18 @@ export class TasksService {
       }
       await this.record(tx, ctx, task.id, updateActivities(changes), now);
       await auditTask(tx, { tenantId: ctx.tenantId, actorId: ctx.userId, action: 'task.updated', taskId: task.id, before, after: taskFields(updated), changes, meta });
-      return this.changeView(tx, ctx.userId, updated, await this.completionWarnings(tx, updated, task.status.category), now);
+      const jobs: import('../notifications/notification-delivery.js').DeliveryJob[] = [];
+      if (updated.assigneeId !== null && updated.assigneeId !== task.assigneeId && updated.assigneeId !== ctx.userId) {
+        jobs.push(...(await this.createTaskNotifications(tx, ctx.tenantId, [updated.assigneeId], 'task_assigned', `task:${task.id}:assigned:${updated.assigneeId}`, { taskId: task.id })));
+      }
+      if (task.status.category !== 'DONE' && updated.status.category === 'DONE') {
+        jobs.push(...(await this.createTaskNotifications(tx, ctx.tenantId, await this.watcherRecipients(tx, task.id, ctx.userId), 'task_completed', `task:${task.id}:completed:${updated.version}`, { taskId: task.id })));
+      }
+      const view = await this.changeView(tx, ctx.userId, updated, await this.completionWarnings(tx, updated, task.status.category), now);
+      return { view, jobs };
     });
+    await this.notifications.dispatchAfterCommit(ctx.tenantId, result.jobs);
+    return result.view;
   }
 
   /**
@@ -221,12 +237,12 @@ export class TasksService {
    * halfway between the neighbours; when they are too close, the column is renumbered first in the same
    * transaction (docs/DECISIONS.md, "Kanban ordering").
    */
-  move(ctx: AuthContext, access: Access, taskId: string, input: MoveTaskInput, meta: RequestMeta): Promise<TaskChangeView> {
+  async move(ctx: AuthContext, access: Access, taskId: string, input: MoveTaskInput, meta: RequestMeta): Promise<TaskChangeView> {
     const afterTaskId = input.afterTaskId ?? null;
     if (afterTaskId === taskId) {
       throw invalidField('afterTaskId', 'Choose another task to place it after.');
     }
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+    const result = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
       const now = this.clock.now();
       await this.repo.lockColumn(tx, input.statusId);
       const task = await this.tasks.forChange(tx, access, taskId, input.version, 'live');
@@ -262,8 +278,14 @@ export class TasksService {
         meta,
         extra: { afterTaskId },
       });
-      return this.changeView(tx, ctx.userId, updated, await this.completionWarnings(tx, updated, task.status.category), now);
+      const view = await this.changeView(tx, ctx.userId, updated, await this.completionWarnings(tx, updated, task.status.category), now);
+      const jobs = task.status.category !== 'DONE' && updated.status.category === 'DONE'
+        ? await this.createTaskNotifications(tx, ctx.tenantId, await this.watcherRecipients(tx, task.id, ctx.userId), 'task_completed', `task:${task.id}:completed:${updated.version}`, { taskId: task.id })
+        : [];
+      return { view, jobs };
     });
+    await this.notifications.dispatchAfterCommit(ctx.tenantId, result.jobs);
+    return result.view;
   }
 
   /** Soft delete. Archiving a top-level task archives its live subtasks in the same transaction, with the same time. */
@@ -355,6 +377,17 @@ export class TasksService {
   }
 
   // ------------------------------------------------------------ helpers
+
+  private async createTaskNotifications(tx: TenantTransaction, tenantId: string, userIds: readonly string[], type: string, dedupeKey: string, payload: import('../generated/prisma/client.js').Prisma.InputJsonObject): Promise<import('../notifications/notification-delivery.js').DeliveryJob[]> {
+    if (userIds.length === 0) return [];
+    const recipients = await tx.user.findMany({ where: { tenantId, id: { in: [...userIds] }, status: 'ACTIVE' }, select: { id: true, email: true, locale: true, notificationPrefs: true } });
+    return this.notifications.create(tx, { tenantId, recipients: recipients.map((recipient) => ({ userId: recipient.id, email: recipient.email, locale: recipient.locale, notificationPrefs: recipient.notificationPrefs })), type, payload, dedupeKey });
+  }
+
+  private async watcherRecipients(tx: TenantTransaction, taskId: string, actorId: string): Promise<string[]> {
+    const watchers = await tx.taskWatcher.findMany({ where: { taskId, userId: { not: actorId }, user: { status: 'ACTIVE' } }, select: { userId: true } });
+    return watchers.map(({ userId }) => userId);
+  }
 
   private async checkRecurrence(tx: TenantTransaction, tenantId: string, creatorId: string, parentId: string | null, rule: string | null, firstAt: Date): Promise<{ rule: string; timeZone: string } | null> {
     if (rule === null) {

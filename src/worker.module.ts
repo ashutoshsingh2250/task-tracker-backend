@@ -1,5 +1,6 @@
-import { BullModule } from '@nestjs/bullmq';
+import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import { type DynamicModule, Module } from '@nestjs/common';
+import type { Queue } from 'bullmq';
 import { LoggerModule } from 'nestjs-pino';
 import { ATTENDANCE_RECOMPUTE_QUEUE, AttendanceDayService } from './attendance/attendance-day.service.js';
 import { AttendanceRecomputeProcessor, RecomputeSweepScheduler } from './attendance/attendance-recompute.processor.js';
@@ -24,6 +25,7 @@ import { ConfigModule } from './config/config.module.js';
 import type { Env } from './config/env.js';
 import type { Secrets } from './config/secrets.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { PrismaService } from './prisma/prisma.service.js';
 import { RbacRepository } from './rbac/rbac.repository.js';
 import { ScopeService } from './rbac/scope.service.js';
 import { EmailInvitationSender, INVITATION_SENDER, InvitationService, USER_INVITATION_QUEUE } from './users/invitation/invitation.js';
@@ -35,6 +37,8 @@ import { LeaveAccrualService } from './leave/leave-accrual.service.js';
 import { LeaveAccrualProcessor, LEAVE_ACCRUAL_QUEUE, LeaveAccrualScheduler } from './leave/leave-accrual.processor.js';
 import { LeaveBalanceService } from './leave/leave-balance.service.js';
 import { LeaveRepository } from './leave/leave.repository.js';
+import { EMAIL_NOTIFICATION_QUEUE, NOTIFICATION_RECOVERY_QUEUE, NotificationDispatchService, PUSH_NOTIFICATION_QUEUE } from './notifications/notification-delivery.js';
+import { NotificationDeliveryProcessor, NotificationRecoveryProcessor, NotificationRecoveryScheduler, notificationSmtpSender, NOTIFICATION_SENDER, PushNotificationDeliveryProcessor } from './notifications/notification-delivery.processor.js';
 
 const SMTP_TRANSPORT = Symbol('SMTP_TRANSPORT');
 
@@ -55,12 +59,16 @@ export class WorkerModule {
           { name: TASK_MAINTENANCE_QUEUE },
           { name: TASK_REMINDER_QUEUE },
           { name: LEAVE_ACCRUAL_QUEUE },
+          { name: EMAIL_NOTIFICATION_QUEUE },
+          { name: PUSH_NOTIFICATION_QUEUE },
+          { name: NOTIFICATION_RECOVERY_QUEUE },
         ),
         PrismaModule.forRoot(env.DATABASE_URL),
       ],
       providers: [
         { provide: Clock, useClass: SystemClock },
         { provide: SMTP_TRANSPORT, useFactory: () => createSmtpTransport(env, secrets) },
+        { provide: NOTIFICATION_SENDER, inject: [SMTP_TRANSPORT], useFactory: (transport: Parameters<typeof notificationSmtpSender>[0]) => notificationSmtpSender(transport, env.SMTP_FROM) },
         // Email only in Phase 1. An SmsOtpSender joins this list when an SMS provider is chosen.
         {
           provide: OTP_SENDERS,
@@ -94,7 +102,7 @@ export class WorkerModule {
         AttendanceDayService,
         AttendanceRecomputeProcessor,
         RecomputeSweepScheduler,
-        TaskMaintenanceService,
+        { provide: TaskMaintenanceService, inject: [PrismaService, getQueueToken(TASK_REMINDER_QUEUE)], useFactory: (prisma: PrismaService, reminders: Queue) => new TaskMaintenanceService(prisma, reminders) },
         TaskMaintenanceProcessor,
         TaskReminderProcessor,
         TaskMaintenanceScheduler,
@@ -105,8 +113,16 @@ export class WorkerModule {
         LeaveAccrualService,
         LeaveAccrualProcessor,
         LeaveAccrualScheduler,
+        {
+          provide: NotificationDispatchService,
+          inject: [getQueueToken(EMAIL_NOTIFICATION_QUEUE), getQueueToken(PUSH_NOTIFICATION_QUEUE)],
+          useFactory: (email: Queue<import('./notifications/notification-delivery.js').DeliveryJob>, push: Queue<import('./notifications/notification-delivery.js').DeliveryJob>) => new NotificationDispatchService(email, push),
+        },
+        NotificationDeliveryProcessor,
+        PushNotificationDeliveryProcessor,
+        NotificationRecoveryProcessor,
+        NotificationRecoveryScheduler,
       ],
     };
   }
 }
-

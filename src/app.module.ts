@@ -10,6 +10,7 @@ import { LeaveModule } from './leave/leave.module.js';
 import { OriginGuard } from './auth/origin.guard.js';
 import { loggerParams } from './common/logger.js';
 import { OrgModule } from './org/org.module.js';
+import { NotificationsModule } from './notifications/notifications.module.js';
 import { ConfigModule } from './config/config.module.js';
 import type { Env } from './config/env.js';
 import type { Secrets } from './config/secrets.js';
@@ -59,6 +60,7 @@ export class AppModule {
         TasksModule,
         TimesheetsModule,
         LeaveModule,
+        NotificationsModule.forRoot(env, secrets),
       ],
       // Global guards run in this order: the CSRF origin check, the rate limit, the session, then permissions.
       providers: [

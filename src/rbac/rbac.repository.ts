@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { Prisma, RoleScope } from '../generated/prisma/client.js';
 import type { TenantTransaction } from '../prisma/prisma.service.js';
 import type { UserPlacement } from './access.js';
+import type { Permission } from './permissions.js';
 
 const ROLE_SELECT = {
   id: true,
@@ -31,6 +32,14 @@ export class RbacRepository {
   assignmentsForUser(tx: TenantTransaction, userId: string): Promise<AssignmentRecord[]> {
     return tx.roleAssignment.findMany({
       where: { userId },
+      select: ASSIGNMENT_SELECT,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+  }
+
+  assignmentsForPermission(tx: TenantTransaction, permission: Permission): Promise<AssignmentRecord[]> {
+    return tx.roleAssignment.findMany({
+      where: { role: { permissions: { some: { permission } } } },
       select: ASSIGNMENT_SELECT,
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
@@ -162,11 +171,19 @@ export class RbacRepository {
   }
 
   /** Where the given users are placed, for what SELF and REPORTS grants let a user read. */
-  placementsOf(tx: TenantTransaction, userIds: readonly string[]) {
-    return tx.user.findMany({
+  async placementsOf(tx: TenantTransaction, userIds: readonly string[]): Promise<UserPlacement[]> {
+    const rows = await tx.user.findMany({
       where: { id: { in: [...userIds] } },
-      select: { siteId: true, departmentId: true, teamId: true },
+      select: { id: true, siteId: true, departmentId: true, teamId: true, site: { select: { legalEntityId: true } } },
     });
+    return Promise.all(rows.map(async (row) => ({
+      id: row.id,
+      siteId: row.siteId,
+      legalEntityId: row.site?.legalEntityId ?? null,
+      departmentId: row.departmentId,
+      departmentPath: row.departmentId ? await this.departmentPath(tx, row.departmentId) : [],
+      teamId: row.teamId,
+    })));
   }
 
   listRoles(tx: TenantTransaction): Promise<RoleRecord[]> {

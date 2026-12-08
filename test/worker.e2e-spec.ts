@@ -19,6 +19,11 @@ import {
   InvitationService,
 } from '../src/users/invitation/invitation.js';
 import { InvitationProcessor } from '../src/users/invitation/invitation.processor.js';
+import { EMAIL_NOTIFICATION_QUEUE, NOTIFICATION_RECOVERY_QUEUE, PUSH_NOTIFICATION_QUEUE } from '../src/notifications/notification-delivery.js';
+import { TASK_REMINDER_QUEUE } from '../src/tasks/task-maintenance.service.js';
+import { NotificationDeliveryProcessor, NotificationRecoveryProcessor, NotificationRecoveryScheduler, PushNotificationDeliveryProcessor } from '../src/notifications/notification-delivery.processor.js';
+import { getQueueToken } from '@nestjs/bullmq';
+import type { Queue } from 'bullmq';
 
 // Compiled but not initialized, so no BullMQ worker starts consuming from the shared local Redis.
 describe('Worker module', () => {
@@ -26,6 +31,9 @@ describe('Worker module', () => {
   let owner: PrismaClient;
   const inbox = new NoticeInbox();
   const invitations = new InvitationInbox();
+  const emailQueue = { add: () => Promise.resolve(undefined), upsertJobScheduler: () => Promise.resolve(undefined) } as unknown as Queue;
+  const pushQueue = { add: () => Promise.resolve(undefined), upsertJobScheduler: () => Promise.resolve(undefined) } as unknown as Queue;
+  const recoveryQueue = { add: () => Promise.resolve(undefined), upsertJobScheduler: () => Promise.resolve(undefined) } as unknown as Queue;
 
   beforeAll(async () => {
     moduleRef = await Test.createTestingModule({ imports: [WorkerModule.forRoot(testEnv(), testSecrets())] })
@@ -33,6 +41,14 @@ describe('Worker module', () => {
       .useValue(inbox)
       .overrideProvider(INVITATION_SENDER)
       .useValue(invitations)
+      .overrideProvider(getQueueToken(EMAIL_NOTIFICATION_QUEUE))
+      .useValue(emailQueue)
+      .overrideProvider(getQueueToken(PUSH_NOTIFICATION_QUEUE))
+      .useValue(pushQueue)
+      .overrideProvider(getQueueToken(NOTIFICATION_RECOVERY_QUEUE))
+      .useValue(recoveryQueue)
+      .overrideProvider(TASK_REMINDER_QUEUE)
+      .useValue(emailQueue)
       .compile();
     owner = ownerClient();
   });
@@ -45,6 +61,23 @@ describe('Worker module', () => {
     expect(moduleRef.get(OtpDeliveryService)).toBeInstanceOf(OtpDeliveryService);
     expect(moduleRef.get(SecurityNoticeService)).toBeInstanceOf(SecurityNoticeService);
     expect(moduleRef.get(InvitationService)).toBeInstanceOf(InvitationService);
+  });
+
+  it('wires notification delivery queues and recovery sweep', () => {
+    expect(moduleRef.get(NotificationDeliveryProcessor)).toBeInstanceOf(NotificationDeliveryProcessor);
+    expect(moduleRef.get(PushNotificationDeliveryProcessor)).toBeInstanceOf(PushNotificationDeliveryProcessor);
+    expect(moduleRef.get(NotificationRecoveryProcessor)).toBeInstanceOf(NotificationRecoveryProcessor);
+    expect(moduleRef.get(NotificationRecoveryScheduler)).toBeInstanceOf(NotificationRecoveryScheduler);
+    const options = Reflect.getMetadata('bullmq:worker_metadata', NotificationRecoveryProcessor) as { concurrency: number };
+    expect(options).toEqual({ concurrency: 1 });
+  });
+
+  it('runs the recovery sweep and schedules notification retry scans', async () => {
+    const processor = moduleRef.get(NotificationRecoveryProcessor);
+    const job = { name: 'sweep' } as Job;
+    await expect(processor.process(job)).resolves.toBeUndefined();
+    const scheduler = moduleRef.get(NotificationRecoveryScheduler);
+    await expect(scheduler.onApplicationBootstrap()).resolves.toBeUndefined();
   });
 
   it('sends an invitation with the tenant sign-in link, and skips users who are no longer invited', async () => {

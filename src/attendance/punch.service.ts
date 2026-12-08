@@ -23,6 +23,7 @@ import {
 import { AttendanceRepository } from './attendance.repository.js';
 import { type PunchRecord, PunchRepository, punchWorkDate } from './punch.repository.js';
 import { isSelfieKeyOf, SELFIE_CONTENT_TYPE, SELFIE_MAX_BYTES, SELFIE_UPLOAD_TTL_SECONDS, selfieKeyPrefix, SelfieStorage } from './selfie-storage.js';
+import { NotificationEventService } from '../notifications/notification-delivery.js';
 
 export interface PunchInput {
   type: 'IN' | 'OUT';
@@ -113,6 +114,7 @@ export class PunchService {
     private readonly scope: ScopeService,
     private readonly recompute: RecomputeDispatcher,
     private readonly clock: Clock,
+    private readonly notifications: NotificationEventService,
     @Inject(SelfieStorage) private readonly selfies: SelfieStorage,
   ) {}
 
@@ -182,7 +184,7 @@ export class PunchService {
       }
       if (decision.kind === 'replay') {
         const punch = (await this.repo.findPunch(tx, decision.punchId))!;
-        return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), replayed: true };
+        return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), replayed: true, jobs: [] as import('../notifications/notification-delivery.js').DeliveryJob[] };
       }
 
       if (input.selfieKey && (await this.repo.selfieUsed(tx, input.selfieKey))) {
@@ -230,9 +232,16 @@ export class PunchService {
           evaluation: decision.steps.filter((step) => step.outcome !== 'pass').map((step) => ({ step: step.step, outcome: step.outcome, reason: step.reason })),
         },
       });
-      return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), replayed: false };
+      let jobs: import('../notifications/notification-delivery.js').DeliveryJob[] = [];
+      if (punch.status === 'FLAGGED') {
+        const approvers = await this.scope.usersWithPermissionCoveringUser(tx, 'attendance:approve', ctx.userId);
+        const recipients = await tx.user.findMany({ where: { AND: [approvers, { id: { not: ctx.userId } }, { status: 'ACTIVE' }] }, select: { id: true, email: true, locale: true, notificationPrefs: true } });
+        jobs = await this.notifications.create(tx, { tenantId: ctx.tenantId, recipients: recipients.map((recipient) => ({ userId: recipient.id, email: recipient.email, locale: recipient.locale, notificationPrefs: recipient.notificationPrefs })), type: 'attendance_flagged', payload: { punchId: punch.id, workDate }, dedupeKey: `attendance:punch:${punch.id}:flagged` });
+      }
+      return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), replayed: false, jobs };
     });
 
+    await this.notifications.dispatchAfterCommit(ctx.tenantId, outcome.jobs);
     if (!outcome.replayed && outcome.punch.status !== 'REJECTED' && outcome.punch.workDate) {
       const job = { tenantId: ctx.tenantId, userId: ctx.userId, workDate: fromDateColumn(outcome.punch.workDate) };
       await this.recompute.dispatch(job).catch((error: unknown) => {

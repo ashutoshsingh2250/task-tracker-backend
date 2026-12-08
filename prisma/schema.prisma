@@ -1104,6 +1104,7 @@ model Notification {
   lastError String?
   sentAt    DateTime?           @db.Timestamptz
   dedupeKey String?             // worker idempotency key, unique per tenant
+  eventKey  String?             // originating event key, shared by channel-specific notification rows
   readAt    DateTime?           @db.Timestamptz
   createdAt DateTime            @default(now()) @db.Timestamptz
   updatedAt DateTime            @updatedAt @db.Timestamptz
@@ -1113,6 +1114,7 @@ model Notification {
 
   @@index([tenantId, userId, createdAt])
   @@index([tenantId, status])
+  @@index([tenantId, eventKey])
   @@unique([tenantId, dedupeKey], map: "notifications_unique_dedupe_key")
   @@map("notifications")
 }

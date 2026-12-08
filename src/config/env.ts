@@ -38,6 +38,10 @@ export const envSchema = z
     S3_ACCESS_KEY_FILE: optionalPath,
     S3_SECRET_KEY_FILE: optionalPath,
     OFFLINE_PUNCH_MAX_AGE_MS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).default(604800000)),
+    // Optional Web Push (VAPID) configuration; all three values must be set together.
+    WEB_PUSH_VAPID_PUBLIC_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    WEB_PUSH_VAPID_PRIVATE_KEY_FILE: optionalPath,
+    WEB_PUSH_VAPID_SUBJECT: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && new URL(env.APP_BASE_URL).protocol !== 'https:') {
@@ -58,6 +62,15 @@ export const envSchema = z
     }
     if (env.S3_PUBLIC_ENDPOINT && !env.S3_ENDPOINT) {
       ctx.addIssue({ code: 'custom', path: ['S3_PUBLIC_ENDPOINT'], message: 'Needs S3_ENDPOINT' });
+    }
+    const vapid = { WEB_PUSH_VAPID_PUBLIC_KEY: env.WEB_PUSH_VAPID_PUBLIC_KEY, WEB_PUSH_VAPID_PRIVATE_KEY_FILE: env.WEB_PUSH_VAPID_PRIVATE_KEY_FILE, WEB_PUSH_VAPID_SUBJECT: env.WEB_PUSH_VAPID_SUBJECT };
+    const vapidSet = Object.values(vapid).filter(Boolean).length;
+    if (vapidSet > 0 && vapidSet < 3) {
+      for (const [name, value] of Object.entries(vapid)) {
+        if (!value) {
+          ctx.addIssue({ code: 'custom', path: [name], message: 'Set WEB_PUSH_VAPID_PUBLIC_KEY, WEB_PUSH_VAPID_PRIVATE_KEY_FILE, and WEB_PUSH_VAPID_SUBJECT, or none' });
+        }
+      }
     }
   });
 

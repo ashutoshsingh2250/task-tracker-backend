@@ -17,6 +17,7 @@ import { writeAudit } from '../audit/audit.repository.js';
 import { Clock } from '../common/clock.js';
 import { RequestValidationError } from '../common/problems.js';
 import { codePointLength, COMMENT_BODY_MAX_LENGTH, COMMENT_RATE_LIMIT_PER_MINUTE } from './task-rules.js';
+import { NotificationEventService } from '../notifications/notification-delivery.js';
 
 const COMMENT_ACTIVITY_TYPE = 'COMMENTED' as const;
 const ONE_MINUTE = 60_000;
@@ -59,10 +60,11 @@ export class TaskCommentsService {
     private readonly repo: TasksRepository,
     private readonly tasks: TaskAccessService,
     private readonly clock: Clock,
+    private readonly notifications: NotificationEventService,
   ) {}
 
-  create(user: AuthContext, access: Access, taskId: string, body: string, meta: RequestMeta): Promise<CommentView> {
-    return this.prisma.withTenant(user.tenantId, async (tx) => {
+  async create(user: AuthContext, access: Access, taskId: string, body: string, meta: RequestMeta): Promise<CommentView> {
+    const result = await this.prisma.withTenant(user.tenantId, async (tx) => {
       const task = await this.tasks.visible(tx, access, taskId);
       if (task.deletedAt !== null) {
         throw new TaskArchivedError();
@@ -95,8 +97,16 @@ export class TaskCommentsService {
         after: { commentId: row.id, bodyLength: codePointLength(bodyValue) },
         meta,
       });
-      return { id: row.id, taskId, authorId: user.userId, body: bodyValue, mentionedUserIds, deletedAt: null, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
+      const mentionIds = mentionedUserIds.filter((id) => id !== user.userId);
+      let jobs: import('../notifications/notification-delivery.js').DeliveryJob[] = [];
+      if (mentionIds.length > 0) {
+        const recipients = await tx.user.findMany({ where: { tenantId: user.tenantId, id: { in: mentionIds }, status: 'ACTIVE' }, select: { id: true, email: true, locale: true, notificationPrefs: true } });
+        jobs = await this.notifications.create(tx, { tenantId: user.tenantId, recipients: recipients.map((recipient) => ({ userId: recipient.id, email: recipient.email, locale: recipient.locale, notificationPrefs: recipient.notificationPrefs })), type: 'task_mention', payload: { taskId, commentId: row.id }, dedupeKey: `task:${taskId}:comment:${row.id}:mention` });
+      }
+      return { view: { id: row.id, taskId, authorId: user.userId, body: bodyValue, mentionedUserIds, deletedAt: null, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() }, jobs };
     });
+    await this.notifications.dispatchAfterCommit(user.tenantId, result.jobs);
+    return result.view;
   }
 
   list(user: AuthContext, access: Access, taskId: string, query: { limit?: string; cursor?: string }): Promise<{ items: CommentView[]; nextCursor: string | null }> {
@@ -112,11 +122,11 @@ export class TaskCommentsService {
     });
   }
 
-  update(user: AuthContext, access: Access, commentId: string, body: string, meta: RequestMeta): Promise<CommentView> {
-    return this.prisma.withTenant(user.tenantId, async (tx) => {
+  async update(user: AuthContext, access: Access, commentId: string, body: string, meta: RequestMeta): Promise<CommentView> {
+    const result = await this.prisma.withTenant(user.tenantId, async (tx) => {
       const existing = await tx.taskComment.findFirst({
         where: { id: commentId, deletedAt: null },
-        select: { id: true, taskId: true, authorId: true, body: true },
+        select: { id: true, taskId: true, authorId: true, body: true, mentionedUserIds: true },
       });
       if (!existing) {
         throw new CommentNotFoundError();
@@ -147,8 +157,16 @@ export class TaskCommentsService {
         after: { commentId: existing.id, bodyLength: codePointLength(bodyValue) },
         meta,
       });
-      return toView(updated);
+      const newMentionIds = mentionedUserIds.filter((id) => id !== user.userId && !existing.mentionedUserIds.includes(id));
+      let jobs: import('../notifications/notification-delivery.js').DeliveryJob[] = [];
+      if (newMentionIds.length > 0) {
+        const recipients = await tx.user.findMany({ where: { tenantId: user.tenantId, id: { in: newMentionIds }, status: 'ACTIVE' }, select: { id: true, email: true, locale: true, notificationPrefs: true } });
+        jobs = await this.notifications.create(tx, { tenantId: user.tenantId, recipients: recipients.map((recipient) => ({ userId: recipient.id, email: recipient.email, locale: recipient.locale, notificationPrefs: recipient.notificationPrefs })), type: 'task_mention', payload: { taskId: existing.taskId, commentId: existing.id }, dedupeKey: `task:${existing.taskId}:comment:${existing.id}:mention:${updated.updatedAt.toISOString()}` });
+      }
+      return { view: toView(updated), jobs };
     });
+    await this.notifications.dispatchAfterCommit(user.tenantId, result.jobs);
+    return result.view;
   }
 
   remove(user: AuthContext, access: Access, commentId: string, meta: RequestMeta): Promise<void> {

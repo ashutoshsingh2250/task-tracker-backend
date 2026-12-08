@@ -56,7 +56,23 @@ export class ScopeService {
     return { OR: clauses };
   }
 
-  /** Checks that the actor reaches one user with this permission, and returns where the user sits. */
+  /** Active users whose assignment grants a permission over the subject user. */
+  async usersWithPermissionCoveringUser(tx: TenantTransaction, permission: Permission, subjectUserId: string): Promise<Prisma.UserWhereInput> {
+    const assignments = await this.repo.assignmentsForPermission(tx, permission);
+    const userIds = [...new Set(assignments.map((assignment) => assignment.userId))];
+    const placements = await this.repo.placementsOf(tx, [...userIds, subjectUserId]);
+    const byId = new Map(placements.map((placement) => [placement.id, placement]));
+    const covered = new Set<string>();
+    for (const assignment of assignments) {
+      const actor = byId.get(assignment.userId);
+      const subject = byId.get(subjectUserId);
+      if (!actor || !subject) continue;
+      const reports = assignment.scope === 'REPORTS' ? new Set(await this.repo.reportIds(tx, assignment.userId)) : new Set<string>();
+      if (grantCoversUser({ ...assignment, roleName: assignment.role.name, roleId: assignment.role.id, assignmentId: assignment.id, systemKey: assignment.role.systemKey as Grant['systemKey'], permissions: assignment.role.permissions.map((item) => item.permission as Permission) }, assignment.userId, subject, reports)) covered.add(assignment.userId);
+    }
+    return { id: { in: [...covered] } };
+  }
+
   async assertUser(
     tx: TenantTransaction,
     access: Access,

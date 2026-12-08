@@ -27,18 +27,10 @@ import {
   SelfApprovalError,
   TooManyOpenRequestsError,
 } from './attendance.errors.js';
-import { type DayRecord, type PunchRecord, PunchRepository, type ReviewPunch } from './punch.repository.js';
-import {
-  type CorrectionTypeValue,
-  correctionTypeFits,
-  MAX_APPROVED_PER_DATE,
-  MAX_OPEN_REQUESTS,
-  MAX_REQUESTS_PER_DAY,
-  proposedTimesProblem,
-  proposedTimesRange,
-  requestDateRefusal,
-} from './regularization-rules.js';
+import { type PunchRecord, type DayRecord, PunchRepository, type ReviewPunch } from './punch.repository.js';
+import { type CorrectionTypeValue, correctionTypeFits, MAX_APPROVED_PER_DATE, MAX_OPEN_REQUESTS, MAX_REQUESTS_PER_DAY, proposedTimesProblem, proposedTimesRange, requestDateRefusal } from './regularization-rules.js';
 import { type CreatedCursor, type PendingRegularizationRecord, type RegularizationRecord, RegularizationRepository } from './regularization.repository.js';
+import { NotificationEventService } from '../notifications/notification-delivery.js';
 
 export interface RegularizationInput {
   workDate: string;
@@ -123,12 +115,13 @@ export class RegularizationService {
     private readonly days: AttendanceDayService,
     private readonly scope: ScopeService,
     private readonly clock: Clock,
+    private readonly notifications: NotificationEventService,
   ) {}
 
   /** The limits are counted in the database under the requester's lock, so creating a request does not need Redis. */
   async create(ctx: AuthContext, access: Access, input: RegularizationInput, meta: RequestMeta): Promise<RegularizationView> {
     try {
-      const request = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
+      const outcome = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
         await this.scope.assertUser(tx, access, 'attendance:write', ctx.userId);
         await this.repo.lockRequester(tx, ctx.userId);
         await this.repo.shareRequester(tx, ctx.userId);
@@ -155,9 +148,13 @@ export class RegularizationService {
         });
         await this.audit(tx, ctx, meta, 'regularization_request.created', null, created);
         await this.days.recomputeIn(tx, ctx.tenantId, ctx.userId, input.workDate);
-        return created;
+        const supervisors = await this.scope.usersWithPermissionCoveringUser(tx, 'attendance:approve', ctx.userId);
+        const recipients = await tx.user.findMany({ where: { AND: [supervisors, { id: { not: ctx.userId } }, { status: 'ACTIVE' }] }, select: { id: true, email: true, locale: true, notificationPrefs: true } });
+        const jobs = await this.notifications.create(tx, { tenantId: ctx.tenantId, recipients: recipients.map((recipient) => ({ userId: recipient.id, email: recipient.email, locale: recipient.locale, notificationPrefs: recipient.notificationPrefs })), type: 'regularization_pending', payload: { requestId: created.id, workDate: input.workDate }, dedupeKey: `attendance:regularization:${created.id}:pending`, securityOrCompliance: true });
+        return { request: created, jobs };
       });
-      return requestView(request);
+      await this.notifications.dispatchAfterCommit(ctx.tenantId, outcome.jobs);
+      return requestView(outcome.request);
     } catch (error) {
       throw openRequestViolation(error) ?? error;
     }
@@ -239,21 +236,27 @@ export class RegularizationService {
       }
       const decided = await this.closePending(tx, current, { status: decision, reviewerId: ctx.userId, reviewedAt: this.clock.now(), reviewNote: comment });
       await this.audit(tx, ctx, meta, decision === 'APPROVED' ? 'regularization_request.approved' : 'regularization_request.rejected', current, decided);
+      let day: DayRecord | null;
       if (decision === 'REJECTED') {
-        return { request: decided, day: await this.recomputeDay(tx, ctx.tenantId, decided) };
+        day = await this.recomputeDay(tx, ctx.tenantId, decided);
+      } else {
+        if (replaces) {
+          await auditAttendanceChange(tx, ctx, meta, {
+            action: 'regularization_request.superseded',
+            entityType: 'RegularizationRequest',
+            entityId: replaces,
+            before: { id: replaces, supersededByRequestId: null },
+            after: { id: replaces, supersededByRequestId: decided.id },
+          });
+        }
+        await this.insertPunches(tx, ctx, meta, decided);
+        day = await this.days.applyRegularization(tx, ctx.tenantId, decided.userId, fromDateColumn(decided.workDate), decided.id);
       }
-      if (replaces) {
-        await auditAttendanceChange(tx, ctx, meta, {
-          action: 'regularization_request.superseded',
-          entityType: 'RegularizationRequest',
-          entityId: replaces,
-          before: { id: replaces, supersededByRequestId: null },
-          after: { id: replaces, supersededByRequestId: decided.id },
-        });
-      }
-      await this.insertPunches(tx, ctx, meta, decided);
-      return { request: decided, day: await this.days.applyRegularization(tx, ctx.tenantId, decided.userId, fromDateColumn(decided.workDate), decided.id) };
+      const recipient = await tx.user.findFirst({ where: { id: decided.userId, status: 'ACTIVE' }, select: { id: true, email: true, locale: true, notificationPrefs: true } });
+      const jobs = recipient ? await this.notifications.create(tx, { tenantId: ctx.tenantId, recipients: [{ userId: recipient.id, email: recipient.email, locale: recipient.locale, notificationPrefs: recipient.notificationPrefs }], type: 'regularization_decided', payload: { requestId: decided.id, workDate: fromDateColumn(decided.workDate), decision }, dedupeKey: `attendance:regularization:${decided.id}:decision`, securityOrCompliance: true }) : [];
+      return { request: decided, day, jobs };
     });
+    await this.notifications.dispatchAfterCommit(ctx.tenantId, outcome.jobs);
     return decisionView(outcome);
   }
 

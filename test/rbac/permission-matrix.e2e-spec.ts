@@ -194,6 +194,23 @@ describe('Permission matrix: every system role against every route', () => {
     );
   });
 
+  it('guards notification self-service routes for any authenticated user and failures for settings:write', () => {
+    const notificationRoutes = routes
+      .filter((route) => route.path.startsWith('/notifications'))
+      .map((route) => `${route.method.toUpperCase()} ${route.path} ${route.access.kind === 'permission' ? route.access.permissions.join('+') : route.access.kind}`)
+      .sort();
+    expect(notificationRoutes).toEqual([
+      'DELETE /notifications/push-subscriptions any-authenticated',
+      'GET /notifications any-authenticated',
+      'GET /notifications/admin/failures settings:write',
+      'GET /notifications/preferences any-authenticated',
+      'GET /notifications/push/config any-authenticated',
+      'PATCH /notifications/:id/read any-authenticated',
+      'PATCH /notifications/preferences any-authenticated',
+      'PUT /notifications/push-subscriptions any-authenticated',
+    ].sort());
+  });
+
   it('guards the user admin routes with users:read and users:write, and leaves the self-service ones to any signed-in user', () => {
     const userRoutes = routes
       .filter((route) => route.path === '/users' || route.path.startsWith('/users/'))
