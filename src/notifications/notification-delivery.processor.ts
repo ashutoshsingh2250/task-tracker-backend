@@ -76,6 +76,7 @@ async function deliverNotification(prisma: PrismaService, sender: NotificationSe
       await sender.email(recipient.email, template);
     } else {
       const subscriptions = await prisma.withTenant(job.data.tenantId, (tx) => tx.pushSubscription.findMany({ where: { userId: notification.userId }, select: { id: true, endpoint: true, p256dh: true, auth: true } }));
+      let deliveryError: unknown;
       for (const subscription of subscriptions) {
         try {
           await sender.push({ endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } }, JSON.stringify({ title: template.subject, body: template.text, url: '/notifications' }));
@@ -85,9 +86,11 @@ async function deliverNotification(prisma: PrismaService, sender: NotificationSe
             await prisma.withTenant(job.data.tenantId, (tx) => tx.pushSubscription.deleteMany({ where: { id: subscription.id } }));
             continue;
           }
-          throw error;
+          deliveryError ??= error;
         }
       }
+      if (deliveryError instanceof Error) throw deliveryError;
+      if (deliveryError !== undefined) throw new Error('PushDeliveryError');
     }
     await prisma.withTenant(job.data.tenantId, (tx) => tx.notification.updateMany({ where: { id: notification.id, status: 'PENDING' }, data: { status: 'SENT', sentAt: new Date(), lastError: null } }).then(() => undefined));
   } catch (error) {

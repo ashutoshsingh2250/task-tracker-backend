@@ -5,6 +5,7 @@ import { PunchRepository } from '../../src/attendance/punch.repository.js';
 import { addDays, localDate, zonedInstant } from '../../src/common/timezone.js';
 import type { PrismaClient, RoleScope } from '../../src/generated/prisma/client.js';
 import { runInTenant } from '../../src/prisma/prisma.service.js';
+import { systemRoleId } from '../support/rbac-fixtures.js';
 import { RateLimitUnavailableError, RedisThrottlerStorage } from '../../src/rate-limit/redis-throttler-storage.js';
 import type { SystemRoleKey } from '../../src/rbac/system-roles.js';
 import { ownerClient } from '../database/helpers.js';
@@ -215,6 +216,21 @@ describe('Regularization requests', { timeout: 20_000 }, () => {
   });
 
   describe('making a request', () => {
+    it('notifies only approvers whose attendance scope covers the regularization requester', async () => {
+      const requester = await person();
+      const manager = await seedSignedInUser(owner, t.server, tenant, 'MANAGER', 'REPORTS');
+      await placeUser(owner, tenant.id, requester.id, { siteId: site, managerId: manager.user.id });
+      const unrelatedManager = await seedSignedInUser(owner, t.server, tenant, 'MANAGER', 'REPORTS');
+      const adminRoleId = await systemRoleId(owner, tenant.id, 'TENANT_ADMIN');
+      const adminAssignment = await runInTenant(owner, tenant.id, (tx) => tx.roleAssignment.findFirstOrThrow({ where: { roleId: adminRoleId } }));
+      const request = await requestFor(requester.cookie, body(daysAgo(2)));
+      const rows = await runInTenant(owner, tenant.id, (tx) => tx.notification.findMany({ where: { type: 'regularization_pending', payload: { path: ['requestId'], equals: request.id } } }));
+      expect(rows.map((row) => [row.userId, row.channel])).toEqual(expect.arrayContaining([[manager.user.id, 'EMAIL'], [manager.user.id, 'IN_APP'], [adminAssignment.userId, 'EMAIL'], [adminAssignment.userId, 'IN_APP']]));
+      expect(rows.some((row) => row.userId === unrelatedManager.user.id)).toBe(false);
+      expect(rows.some((row) => row.userId === requester.id)).toBe(false);
+      expect(rows.every((row) => row.payload && typeof row.payload === 'object' && (row.payload as Record<string, unknown>).workDate === request.workDate)).toBe(true);
+    });
+
     it('accepts an own date at the edge of the window, and refuses one day older and a future date', async () => {
       const e = await person();
       expect(problemOf(await create(e.cookie, body(daysAgo(8))).expect(422))).toMatchObject({ status: 422, windowDays: 7 });

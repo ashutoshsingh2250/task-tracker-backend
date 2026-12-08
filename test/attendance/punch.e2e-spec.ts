@@ -183,6 +183,19 @@ describe('Punch', () => {
     });
   });
 
+  it('notifies only approvers whose attendance scope covers the flagged punch subject', async () => {
+    const person = await employee();
+    const manager = await seedSignedInUser(owner, t.server, tenant, 'MANAGER', 'REPORTS');
+    await placeUser(owner, tenant.id, person.user.id, { siteId: site, managerId: manager.user.id });
+    const otherManager = await seedSignedInUser(owner, t.server, tenant, 'MANAGER', 'REPORTS');
+    const flagged = bodyOf<PunchBody>(await punch(person.cookie, { ...OUTSIDE, accuracyM: 150 }).expect(201));
+    const rows = await runInTenant(owner, tenant.id, (tx) => tx.notification.findMany({ where: { type: 'attendance_flagged', payload: { path: ['punchId'], equals: flagged.punch.id } } }));
+    expect(rows.map((row) => [row.userId, row.channel])).toEqual(expect.arrayContaining([[manager.user.id, 'EMAIL'], [manager.user.id, 'IN_APP']]));
+    expect(rows.some((row) => row.userId === otherManager.user.id)).toBe(false);
+    expect(rows.some((row) => row.userId === person.user.id)).toBe(false);
+    expect(rows.every((row) => row.payload && typeof row.payload === 'object' && (row.payload as Record<string, unknown>).workDate === flagged.punch.workDate)).toBe(true);
+  });
+
   describe('outside-fence policy', () => {
     it('BLOCK stores the punch as REJECTED, returns 201 with the reason, does not count it, and queues nothing', async () => {
       const blocked = await newSite({ outsideFencePolicy: 'BLOCK' });

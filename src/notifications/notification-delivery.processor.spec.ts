@@ -63,6 +63,32 @@ describe('notification delivery processors', () => {
     expect(push.add).toHaveBeenCalledTimes(2);
   });
 
+  it('recovery and a retained job overlap safely because adding the same job id is idempotent', async () => {
+    const email = { add: vi.fn().mockResolvedValue(undefined) };
+    const push = { add: vi.fn().mockResolvedValue(undefined) };
+    const tx = {
+      notification: { findMany: vi.fn().mockResolvedValue([{ id: NOTIFICATION_ID, channel: 'EMAIL' }]) },
+    } as unknown as TenantTransaction;
+    const prisma = {
+      activeTenantIds: vi.fn().mockResolvedValue([TENANT_ID]),
+      withTenant: vi.fn((_tenantId: string, fn: (client: TenantTransaction) => unknown) => Promise.resolve(fn(tx))),
+    } as unknown as PrismaService;
+    const recovery = new NotificationRecoveryProcessor(prisma, email as never, push as never);
+
+    await recovery.process({ name: 'sweep' } as never);
+    await recovery.process({ name: 'sweep' } as never);
+
+    expect(email.add).toHaveBeenCalledTimes(2);
+    const recovered: { name: string; data: DeliveryJob; jobId: string | undefined }[] = email.add.mock.calls.map((call) => {
+      const options = call[2] as { jobId?: string } | undefined;
+      return { name: call[0] as string, data: call[1] as DeliveryJob, jobId: options?.jobId };
+    });
+    expect(recovered).toEqual([
+      { name: 'deliver', data: { tenantId: TENANT_ID, notificationId: NOTIFICATION_ID, channel: 'EMAIL' }, jobId: `notification-${NOTIFICATION_ID}` },
+      { name: 'deliver', data: { tenantId: TENANT_ID, notificationId: NOTIFICATION_ID, channel: 'EMAIL' }, jobId: `notification-${NOTIFICATION_ID}` },
+    ]);
+  });
+
   it('uses a one-minute recovery scheduler', async () => {
     const queue = { upsertJobScheduler: vi.fn().mockResolvedValue(undefined) };
     const scheduler = new NotificationRecoveryScheduler(queue as never);
@@ -99,6 +125,38 @@ describe('notification delivery processors', () => {
 
     await processor.process({ name: 'deliver', data: h.job('PUSH') } as never);
     expect(h.pushSubscriptionDelete).toHaveBeenCalledWith({ where: { id: 'subscription-1' } });
+    expect(h.notificationUpdate.mock.calls.at(-1)?.[0]).toMatchObject({ data: { status: 'SENT' } });
+  });
+
+  it('continues after a transient failure and marks SENT if another subscription receives the push', async () => {
+    const h = harness();
+    h.pushSubscriptionFind.mockResolvedValue([
+      { id: 'subscription-failed', endpoint: 'https://push.example.test/failed', p256dh: 'key-1', auth: 'auth-1' },
+      { id: 'subscription-success', endpoint: 'https://push.example.test/success', p256dh: 'key-2', auth: 'auth-2' },
+    ]);
+    h.pushSend.mockImplementation((subscription) => {
+      if (subscription.endpoint.endsWith('/failed')) return Promise.reject(Object.assign(new Error('temporary'), { statusCode: 503 }));
+      return Promise.resolve();
+    });
+    const processor = new PushNotificationDeliveryProcessor(h.prisma, h.sender);
+
+    await expect(processor.process({ name: 'deliver', data: h.job('PUSH') } as never)).rejects.toThrow('temporary');
+    expect(h.pushSend).toHaveBeenCalledTimes(2);
+    expect(h.pushSend.mock.calls.map(([subscription]) => subscription.endpoint)).toEqual(['https://push.example.test/failed', 'https://push.example.test/success']);
+    expect(h.notificationUpdate.mock.calls.at(-1)?.[0]).toMatchObject({ data: { status: 'FAILED', lastError: 'Error' } });
+  });
+
+  it('marks push sent when all subscriptions are gone and removes each stale endpoint', async () => {
+    const h = harness();
+    h.pushSubscriptionFind.mockResolvedValue([
+      { id: 'subscription-1', endpoint: 'https://push.example.test/1', p256dh: 'key-1', auth: 'auth-1' },
+      { id: 'subscription-2', endpoint: 'https://push.example.test/2', p256dh: 'key-2', auth: 'auth-2' },
+    ]);
+    h.pushSend.mockRejectedValue(Object.assign(new Error('gone'), { statusCode: 410 }));
+    const processor = new PushNotificationDeliveryProcessor(h.prisma, h.sender);
+
+    await processor.process({ name: 'deliver', data: h.job('PUSH') } as never);
+    expect(h.pushSubscriptionDelete).toHaveBeenCalledTimes(2);
     expect(h.notificationUpdate.mock.calls.at(-1)?.[0]).toMatchObject({ data: { status: 'SENT' } });
   });
 
