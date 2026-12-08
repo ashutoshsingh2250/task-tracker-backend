@@ -37,6 +37,8 @@ export const SYSTEM_ROLES: readonly SystemRoleDefinition[] = [
       'leave:approve',
       'reports:read',
       'reports:export',
+      'timesheets:read',
+      'timesheets:approve',
     ],
   },
   {
@@ -71,6 +73,8 @@ export const SYSTEM_ROLES: readonly SystemRoleDefinition[] = [
       'tasks:assign',
       'leave:read',
       'leave:approve',
+      'timesheets:read',
+      'timesheets:approve',
       'reports:read',
     ],
   },
@@ -78,7 +82,7 @@ export const SYSTEM_ROLES: readonly SystemRoleDefinition[] = [
     key: 'EMPLOYEE',
     name: 'Employee',
     description: 'Their own attendance, tasks, and leave.',
-    permissions: ['attendance:read', 'attendance:write', 'tasks:read', 'tasks:write', 'leave:read'],
+    permissions: ['attendance:read', 'attendance:write', 'tasks:read', 'tasks:write', 'leave:read', 'timesheets:read'],
   },
 ];
 

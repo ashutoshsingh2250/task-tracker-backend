@@ -32,6 +32,8 @@ const EXPECTED_HOLDERS: Record<string, Subject[]> = {
   'settings:write': ['TENANT_ADMIN'],
   'leave:read': ['TENANT_ADMIN', 'HR_ADMIN', 'MANAGER', 'EMPLOYEE'],
   'leave:approve': ['TENANT_ADMIN', 'HR_ADMIN', 'MANAGER'],
+  'timesheets:read': ['TENANT_ADMIN', 'HR_ADMIN', 'MANAGER', 'EMPLOYEE'],
+  'timesheets:approve': ['TENANT_ADMIN', 'HR_ADMIN', 'MANAGER'],
 };
 
 function heldBy(subject: Subject): readonly Permission[] {
@@ -166,6 +168,28 @@ describe('Permission matrix: every system role against every route', () => {
         'POST /tasks/:taskId/attachments/url tasks:read',
         'GET /tasks/:taskId/attachments tasks:read',
         'DELETE /tasks/attachments/:attachmentId tasks:read',
+      ].sort(),
+    );
+  });
+
+  it('guards the timesheets routes: entries and the week with timesheets:read, decisions and the pending queue with timesheets:approve, and settings with settings:write', () => {
+    const timesheetRoutes = routes
+      .filter((route) => route.path.startsWith('/time-entries') || route.path.startsWith('/timesheets'))
+      .map((route) => `${route.method.toUpperCase()} ${route.path} ${route.access.kind === 'permission' ? route.access.permissions.join('+') : route.access.kind}`)
+      .sort();
+    expect(timesheetRoutes).toEqual(
+      [
+        'POST /time-entries timesheets:read',
+        'PATCH /time-entries/:entryId timesheets:read',
+        'DELETE /time-entries/:entryId timesheets:read',
+        'GET /timesheets/week timesheets:read',
+        'POST /timesheets/submit timesheets:read',
+        'GET /timesheets/settings timesheets:read',
+        'PATCH /timesheets/settings settings:write',
+        'GET /timesheets/pending timesheets:approve',
+        'GET /timesheets/utilization timesheets:read',
+        'POST /timesheets/:userId/approve timesheets:approve',
+        'POST /timesheets/:userId/reject timesheets:approve',
       ].sort(),
     );
   });

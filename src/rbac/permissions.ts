@@ -16,6 +16,8 @@ export const PERMISSIONS = [
   'tasks:assign',
   'leave:read',
   'leave:approve',
+  'timesheets:read',
+  'timesheets:approve',
   'reports:read',
   'reports:export',
   'roles:manage',
