@@ -98,6 +98,7 @@ describe('Migrations on a fresh database', () => {
     expect(byTable.tenants).toEqual(['SELECT', 'UPDATE']);
     expect(byTable.otp_codes).toEqual(['INSERT', 'SELECT', 'UPDATE']);
     expect(byTable.mfa_recovery_codes).toEqual(['DELETE', 'INSERT', 'SELECT', 'UPDATE']);
+    expect(byTable.audit_exports).toEqual(['INSERT', 'SELECT']);
     expect(byTable._prisma_migrations).toEqual([]);
     // Import plans are marked applied, never deleted.
     expect(byTable.user_imports).toEqual(['INSERT', 'SELECT', 'UPDATE']);
@@ -139,6 +140,7 @@ describe('Migrations on a fresh database', () => {
       'leave_requests',
       'report_exports',
       'report_schedules',
+      'audit_exports',
       '_prisma_migrations',
     ]);
     const wrong = grants
@@ -417,7 +419,7 @@ describe('Migrations on a fresh database', () => {
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
       WHERE p.prosecdef
       ORDER BY p.proname`;
-    expect(definers).toEqual([{ name: 'active_tenant_ids' }, { name: 'report_export_transition' }, { name: 'report_schedule_claim' }, { name: 'tenant_id_for_slug' }]);
+    expect(definers).toEqual([{ name: 'active_tenant_ids' }, { name: 'audit_export_transition' }, { name: 'report_export_transition' }, { name: 'report_schedule_claim' }, { name: 'tenant_id_for_slug' }]);
   });
 
   it('defines active_tenant_ids as a SECURITY DEFINER function that only app_user can run, listing active tenants only (migration attendance_punch)', async () => {

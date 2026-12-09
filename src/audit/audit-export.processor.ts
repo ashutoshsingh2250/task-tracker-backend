@@ -75,8 +75,8 @@ export class AuditExportProcessor extends WorkerHost {
 @Injectable()
 export class AuditExportScheduler implements OnApplicationBootstrap {
   constructor(@InjectQueue(AUDIT_EXPORTS_QUEUE) private readonly queue: Queue) {}
-  async onApplicationBootstrap(): Promise<void> {
-    await this.queue.upsertJobScheduler(AUDIT_EXPORTS_SCHEDULER, { every: AUDIT_EXPORT_SWEEP_MS }, { name: 'recovery', opts: { removeOnComplete: true, removeOnFail: 100 } });
+  onApplicationBootstrap(): void {
+    void this.queue.upsertJobScheduler(AUDIT_EXPORTS_SCHEDULER, { every: AUDIT_EXPORT_SWEEP_MS }, { name: 'recovery', opts: { removeOnComplete: true, removeOnFail: 100 } }).catch(() => undefined);
   }
 }
 

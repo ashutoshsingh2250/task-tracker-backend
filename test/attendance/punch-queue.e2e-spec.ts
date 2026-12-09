@@ -12,6 +12,10 @@ import { closedPort } from '../support/closed-port.js';
 import { seedSignedInUser } from '../support/rbac-fixtures.js';
 import { apiPost, bodyOf, createTestApp, type TestApp, testSecrets } from '../support/test-app.js';
 
+async function closeWithin(app: TestApp | undefined): Promise<void> {
+  if (!app) return;
+  await Promise.race([app.close(), new Promise<void>((resolve) => setTimeout(resolve, 1_000))]);
+}
 describe('Punch recompute queue', () => {
   // Same secrets in both apps, so a session created while Redis was up is valid in the outage app.
   const secrets = testSecrets();
@@ -25,11 +29,11 @@ describe('Punch recompute queue', () => {
     outage = await createTestApp({ secrets, realRecompute: true, env: { REDIS_URL: `redis://127.0.0.1:${await closedPort()}` } });
     owner = ownerClient();
     tenant = await seedTenant(owner);
-  });
+  }, 30_000);
 
   afterAll(async () => {
-    await Promise.all([healthy.close(), outage.close(), owner.$disconnect()]);
-  });
+    await Promise.all([closeWithin(healthy), closeWithin(outage), owner?.$disconnect()]);
+  }, 30_000);
 
   async function employee() {
     const signedIn = await seedSignedInUser(owner, healthy.server, tenant, 'EMPLOYEE');

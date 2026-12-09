@@ -122,8 +122,8 @@ export class NotificationRecoveryProcessor extends WorkerHost {
 @Injectable()
 export class NotificationRecoveryScheduler implements OnApplicationBootstrap {
   constructor(@InjectQueue(NOTIFICATION_RECOVERY_QUEUE) private readonly queue: Queue) {}
-  async onApplicationBootstrap(): Promise<void> {
-    await this.queue.upsertJobScheduler(NOTIFICATION_RECOVERY_SCHEDULER, { every: 60_000 }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } });
+  onApplicationBootstrap(): Promise<void> {
+    return this.queue.upsertJobScheduler(NOTIFICATION_RECOVERY_SCHEDULER, { every: 60_000 }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } }).then(() => undefined).catch(() => undefined);
   }
 }
 

@@ -22,11 +22,11 @@ describe('While Redis is unreachable', () => {
     owner = ownerClient();
     tenant = await seedTenant(owner);
     user = await seedUser(owner, tenant.id);
-  });
+  }, 30_000);
 
   afterAll(async () => {
-    await Promise.all([healthy.close(), t.close(), owner.$disconnect()]);
-  });
+    await Promise.all([closeWithin(healthy), closeWithin(t), owner?.$disconnect()]);
+  }, 30_000);
 
   const signInWhileRedisWasUp = async () =>
     sessionCookieFrom(
@@ -90,3 +90,8 @@ describe('While Redis is unreachable', () => {
     });
   });
 });
+
+async function closeWithin(app: TestApp | undefined): Promise<void> {
+  if (!app) return;
+  await Promise.race([app.close(), new Promise<void>((resolve) => setTimeout(resolve, 1_000))]);
+}

@@ -3,8 +3,9 @@ import { DiscoveryModule } from '@nestjs/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
 import { runInTenant } from '../../src/prisma/prisma.service.js';
-import type { Permission } from '../../src/rbac/permissions.js';
 import { SYSTEM_ROLE_KEYS, SYSTEM_ROLES, type SystemRoleKey } from '../../src/rbac/system-roles.js';
+import type { Permission } from '../../src/rbac/permissions.js';
+import { REPORT_STORAGE } from '../../src/reports/export-storage.js';
 import { ownerClient } from '../database/helpers.js';
 import { seedTenant } from '../support/auth-fixtures.js';
 import { seedSignedInUser } from '../support/rbac-fixtures.js';
@@ -54,7 +55,7 @@ describe('Permission matrix: every system role against every route', () => {
   const cookies = {} as Record<Subject, string>;
 
   beforeAll(async () => {
-    t = await createTestApp({ imports: [DiscoveryModule] });
+    t = await createTestApp({ imports: [DiscoveryModule], overrides: [{ token: REPORT_STORAGE, value: { available: true, presignView: () => Promise.resolve('https://storage.test/export'), upload: () => Promise.resolve() } }] });
     owner = ownerClient();
     const tenant = await seedTenant(owner);
     tenantId = tenant.id;

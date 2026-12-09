@@ -14,7 +14,7 @@ import { ReportsQueries } from './reports-queries.js';
 import { ReportsRepository } from './reports.repository.js';
 import { UnknownReportTypeError } from './reports.errors.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import { localDate } from '../common/timezone.js';
+import { localDate, zonedInstant } from '../common/timezone.js';
 import { toDateColumn } from '../attendance/attendance-rules.js';
 import { REPORT_EXPORTS_QUEUE, type ExportJob } from './reports.processor.js';
 import { getQueueToken } from '@nestjs/bullmq';
@@ -219,7 +219,7 @@ export class ReportsService {
       const today = localDate(now, timezone);
       const dayRows = await tx.attendanceDay.findMany({ where: { user: { OR: [userWhere, { id: ctx.userId }] }, workDate: toDateColumn(today) } });
       const flagged = await tx.punch.count({ where: { status: 'FLAGGED', source: { not: 'REGULARIZATION' }, reviews: { none: {} }, userId: { not: ctx.userId }, user: userWhere } });
-      const taskRows = await tx.task.findMany({ where: { deletedAt: null, assignee: userWhere, status: { category: { not: 'DONE' } }, dueAt: { gte: toDateColumn(today), lt: now } }, select: { id: true, title: true, dueAt: true, priority: true } });
+      const taskRows = await tx.task.findMany({ where: { deletedAt: null, assignee: userWhere, status: { category: { not: 'DONE' } }, dueAt: { gte: zonedInstant(today, 0, timezone), lt: now } }, select: { id: true, title: true, dueAt: true, priority: true } });
       const balanceRows = await tx.leaveBalance.findMany({ where: { user: userWhere, year: Number(today.slice(0, 4)) }, select: { balanceDays: true, usedDays: true, leaveType: { select: { name: true } } } });
       const myDay = dayRows.find((d) => d.userId === ctx.userId) ?? null;
       return {

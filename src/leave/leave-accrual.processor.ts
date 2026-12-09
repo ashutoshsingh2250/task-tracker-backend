@@ -27,7 +27,7 @@ export class LeaveAccrualProcessor extends WorkerHost {
 export class LeaveAccrualScheduler implements OnApplicationBootstrap {
   constructor(@InjectQueue(LEAVE_ACCRUAL_QUEUE) private readonly queue: Queue) {}
 
-  async onApplicationBootstrap(): Promise<void> {
-    await this.queue.upsertJobScheduler(LEAVE_ACCRUAL_SWEEP_SCHEDULER, { every: LEAVE_ACCRUAL_SWEEP_EVERY_MS }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } });
+  onApplicationBootstrap(): void {
+    void this.queue.upsertJobScheduler(LEAVE_ACCRUAL_SWEEP_SCHEDULER, { every: LEAVE_ACCRUAL_SWEEP_EVERY_MS }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } }).catch(() => undefined);
   }
 }

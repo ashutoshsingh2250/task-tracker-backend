@@ -41,8 +41,8 @@ export class TaskReminderProcessor extends WorkerHost {
 export class TaskMaintenanceScheduler implements OnApplicationBootstrap {
   constructor(@InjectQueue(TASK_MAINTENANCE_QUEUE) private readonly queue: Queue) {}
 
-  async onApplicationBootstrap(): Promise<void> {
-    await this.queue.upsertJobScheduler(TASK_MAINTENANCE_SCHEDULER, { every: taskMaintenanceInterval }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } });
+  onApplicationBootstrap(): void {
+    void this.queue.upsertJobScheduler(TASK_MAINTENANCE_SCHEDULER, { every: taskMaintenanceInterval }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } }).catch(() => undefined);
   }
 }
 

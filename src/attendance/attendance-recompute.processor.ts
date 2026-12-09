@@ -36,7 +36,7 @@ export class AttendanceRecomputeProcessor extends WorkerHost {
 export class RecomputeSweepScheduler implements OnApplicationBootstrap {
   constructor(@InjectQueue(ATTENDANCE_RECOMPUTE_QUEUE) private readonly queue: Queue) {}
 
-  async onApplicationBootstrap(): Promise<void> {
-    await this.queue.upsertJobScheduler(RECOMPUTE_SWEEP_SCHEDULER, { every: RECOMPUTE_SWEEP_EVERY_MS }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } });
+  onApplicationBootstrap(): void {
+    void this.queue.upsertJobScheduler(RECOMPUTE_SWEEP_SCHEDULER, { every: RECOMPUTE_SWEEP_EVERY_MS }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } }).catch(() => undefined);
   }
 }

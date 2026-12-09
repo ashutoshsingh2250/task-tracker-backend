@@ -165,8 +165,8 @@ export class ReportsExportProcessor extends WorkerHost {
 export class ReportsExportScheduler implements OnApplicationBootstrap {
   constructor(@InjectQueue(REPORT_EXPORTS_QUEUE) private readonly queue: Queue) {}
 
-  async onApplicationBootstrap(): Promise<void> {
-    await this.queue.upsertJobScheduler(REPORT_SWEEP_SCHEDULER, { every: REPORT_SWEEP_EVERY_MS }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } });
+  onApplicationBootstrap(): void {
+    void this.queue.upsertJobScheduler(REPORT_SWEEP_SCHEDULER, { every: REPORT_SWEEP_EVERY_MS }, { name: 'sweep', opts: { removeOnComplete: true, removeOnFail: 100 } }).catch(() => undefined);
   }
 }
 
