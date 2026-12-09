@@ -137,6 +137,8 @@ describe('Migrations on a fresh database', () => {
       'leave_types',
       'leave_balances',
       'leave_requests',
+      'report_exports',
+      'report_schedules',
       '_prisma_migrations',
     ]);
     const wrong = grants
@@ -415,7 +417,7 @@ describe('Migrations on a fresh database', () => {
       JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'
       WHERE p.prosecdef
       ORDER BY p.proname`;
-    expect(definers).toEqual([{ name: 'active_tenant_ids' }, { name: 'tenant_id_for_slug' }]);
+    expect(definers).toEqual([{ name: 'active_tenant_ids' }, { name: 'report_export_transition' }, { name: 'report_schedule_claim' }, { name: 'tenant_id_for_slug' }]);
   });
 
   it('defines active_tenant_ids as a SECURITY DEFINER function that only app_user can run, listing active tenants only (migration attendance_punch)', async () => {

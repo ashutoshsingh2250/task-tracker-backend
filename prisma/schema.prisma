@@ -216,6 +216,21 @@ enum UserImportStatus {
   APPLIED
 }
 
+// ---------------------------------------------------------------- reports and exports (deliverable 13)
+
+enum ReportExportStatus {
+  QUEUED
+  RUNNING
+  READY
+  FAILED
+}
+
+enum ReportFormat {
+  CSV
+  XLSX
+  PDF
+}
+
 // ---------------------------------------------------------------- tenant and organization
 
 model Tenant {
@@ -264,6 +279,8 @@ model Tenant {
   userActivePeriods      UserActivePeriod[]
   punchReviews           PunchReview[]
   attendanceViewEvents   AttendanceViewEvent[]
+  reportExports          ReportExport[]
+  reportSchedules        ReportSchedule[]
 
   @@map("tenants")
 }
@@ -439,6 +456,8 @@ model User {
   pushSubscriptions      PushSubscription[]
   otpCodes               OtpCode[]
   mfaRecoveryCodes       MfaRecoveryCode[]
+  reportExports          ReportExport[]
+  reportSchedules        ReportSchedule[]
 
   @@unique([tenantId, email])
   @@unique([tenantId, phone])
@@ -1088,6 +1107,56 @@ model TimeEntry {
   @@index([tenantId, userId, workDate])
   @@index([tenantId, taskId])
   @@map("time_entries")
+}
+
+// A requested report export (deliverable 13, PROJECT_SPEC.md Section 8.8). The requester is the user who
+// asked for it; the worker builds the file, uploads it to object storage, and moves the row to READY.
+// The app marks a row, never deletes one; delivery is by a signed GET URL that expires after 15 minutes.
+model ReportExport {
+  id         String             @id @default(uuid()) @db.Uuid
+  tenantId   String             @db.Uuid
+  userId     String?            @db.Uuid // the requester; null when the worker starts the export itself
+  reportType String // a catalog report key (docs/API.md, "Reports")
+  format     ReportFormat
+  params     Json               @default("{}") // report params; ids, dates, and enums only (no free text)
+  status     ReportExportStatus @default(QUEUED)
+  objectKey  String? // the object storage key, set when READY
+  scopeUserIds Json?      // the requesters reports:read reach: null = whole tenant, else the user ids
+  error      String? // a safe error class when FAILED
+  createdAt  DateTime           @default(now()) @db.Timestamptz
+  updatedAt  DateTime           @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User?  @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, userId])
+  @@index([tenantId, status])
+  @@map("report_exports")
+}
+
+// A scheduled report the worker generates and emails on its interval (deliverable 13, PROJECT_SPEC.md
+// Section 8.8, scheduled report email, basic). The sweep claims it when nextRunAt is due, emails the
+// owner the report as a signed-URL-less CSV text body, and advances nextRunAt; lastRunLocalDate is
+// the local date the last run was sent for.
+model ReportSchedule {
+  id               String       @id @default(uuid()) @db.Uuid
+  tenantId         String       @db.Uuid
+  userId           String       @db.Uuid // the owner; the report email goes to them
+  reportType       String // a catalog report key (docs/API.md, "Reports")
+  format           ReportFormat
+  params           Json       @default("{}") // report params; ids, dates, and enums only
+  intervalDays     Int        @default(7) // 1 to 366
+  nextRunAt        DateTime   @db.Timestamptz
+  lastRunLocalDate DateTime?  @db.Date // the local date the last run was sent for
+  scopeUserIds     Json?      // the owners reports:read reach: null = whole tenant, else the user ids
+  createdAt        DateTime   @default(now()) @db.Timestamptz
+  updatedAt        DateTime   @updatedAt @db.Timestamptz
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+  user   User   @relation(fields: [userId], references: [id])
+
+  @@index([tenantId, nextRunAt])
+  @@map("report_schedules")
 }
 
 // ---------------------------------------------------------------- notifications

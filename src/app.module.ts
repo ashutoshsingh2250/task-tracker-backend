@@ -20,6 +20,7 @@ import { DEFAULT_RATE_LIMIT_KEY_PREFIX, RateLimitModule } from './rate-limit/rat
 import { RedisThrottlerStorage } from './rate-limit/redis-throttler-storage.js';
 import { PermissionGuard } from './rbac/permission.guard.js';
 import { RbacModule } from './rbac/rbac.module.js';
+import { ReportsModule } from './reports/reports.module.js';
 import { RedisModule } from './redis/redis.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { TimesheetsModule } from './timesheets/timesheets.module.js';
@@ -55,6 +56,7 @@ export class AppModule {
         AuthModule,
         RbacModule,
         OrgModule,
+        ReportsModule,
         UsersModule,
         AttendanceModule,
         TasksModule,

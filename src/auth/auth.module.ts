@@ -4,6 +4,7 @@ import { Clock, SystemClock } from '../common/clock.js';
 import { AuthController, MfaController } from './auth.controller.js';
 import { AuthRepository } from './auth.repository.js';
 import { AuthService } from './auth.service.js';
+import { KeyedHasher } from './keyed-hash.js';
 import { MfaService } from './mfa.service.js';
 import {
   QueueSecurityNoticeDispatcher,
@@ -23,12 +24,13 @@ import { SessionService } from './session.service.js';
     { provide: OtpDispatcher, useClass: QueueOtpDispatcher },
     { provide: SecurityNoticeDispatcher, useClass: QueueSecurityNoticeDispatcher },
     AuthRepository,
+    KeyedHasher,
     PasswordHasher,
     SessionService,
     SessionCookie,
     AuthService,
     MfaService,
   ],
-  exports: [Clock, AuthRepository, SessionService, SessionCookie, AuthService, SecurityNoticeDispatcher],
+  exports: [Clock, AuthRepository, KeyedHasher, SessionService, SessionCookie, AuthService, SecurityNoticeDispatcher],
 })
 export class AuthModule {}

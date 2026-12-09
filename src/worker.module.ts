@@ -26,6 +26,8 @@ import type { Env } from './config/env.js';
 import type { Secrets } from './config/secrets.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { PrismaService } from './prisma/prisma.service.js';
+import { DEFAULT_RATE_LIMIT_KEY_PREFIX, RateLimitModule } from './rate-limit/rate-limit.module.js';
+import { RedisModule } from './redis/redis.module.js';
 import { RbacRepository } from './rbac/rbac.repository.js';
 import { ScopeService } from './rbac/scope.service.js';
 import { EmailInvitationSender, INVITATION_SENDER, InvitationService, USER_INVITATION_QUEUE } from './users/invitation/invitation.js';
@@ -39,6 +41,8 @@ import { LeaveBalanceService } from './leave/leave-balance.service.js';
 import { LeaveRepository } from './leave/leave.repository.js';
 import { EMAIL_NOTIFICATION_QUEUE, NOTIFICATION_RECOVERY_QUEUE, NotificationDispatchService, PUSH_NOTIFICATION_QUEUE } from './notifications/notification-delivery.js';
 import { NotificationDeliveryProcessor, NotificationRecoveryProcessor, NotificationRecoveryScheduler, notificationSmtpSender, NOTIFICATION_SENDER, PushNotificationDeliveryProcessor } from './notifications/notification-delivery.processor.js';
+import { ReportsModule } from './reports/reports.module.js';
+import { REPORT_EXPORTS_QUEUE, ReportsExportProcessor, ReportsExportScheduler, SCHEDULED_REPORT_SENDER, scheduledReportSender, type ScheduledReportSender } from './reports/reports.processor.js';
 
 const SMTP_TRANSPORT = Symbol('SMTP_TRANSPORT');
 
@@ -50,6 +54,8 @@ export class WorkerModule {
       imports: [
         LoggerModule.forRoot(loggerParams(env)),
         ConfigModule.forRoot(env, secrets),
+        RedisModule.forRoot(env.REDIS_URL),
+        RateLimitModule.forRoot(DEFAULT_RATE_LIMIT_KEY_PREFIX),
         BullModule.forRoot({ connection: { url: env.REDIS_URL } }),
         BullModule.registerQueue(
           { name: OTP_DELIVERY_QUEUE },
@@ -62,8 +68,10 @@ export class WorkerModule {
           { name: EMAIL_NOTIFICATION_QUEUE },
           { name: PUSH_NOTIFICATION_QUEUE },
           { name: NOTIFICATION_RECOVERY_QUEUE },
+          { name: REPORT_EXPORTS_QUEUE },
         ),
         PrismaModule.forRoot(env.DATABASE_URL),
+        ReportsModule,
       ],
       providers: [
         { provide: Clock, useClass: SystemClock },
@@ -122,6 +130,9 @@ export class WorkerModule {
         PushNotificationDeliveryProcessor,
         NotificationRecoveryProcessor,
         NotificationRecoveryScheduler,
+        { provide: SCHEDULED_REPORT_SENDER, inject: [SMTP_TRANSPORT], useFactory: (transport: ReturnType<typeof createSmtpTransport>): ScheduledReportSender => scheduledReportSender(transport, env.SMTP_FROM) },
+        ReportsExportProcessor,
+        ReportsExportScheduler,
       ],
     };
   }

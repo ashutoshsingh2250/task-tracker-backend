@@ -206,6 +206,8 @@ export interface TestAppOptions {
   smtp?: boolean;
   /** Queue attendance recomputes in BullMQ, as production does, instead of recording them. */
   realRecompute?: boolean;
+  /** Test-only DI overrides for feature adapters such as object storage. */
+  overrides?: { token: unknown; value: unknown }[];
 }
 
 export interface TestApp {
@@ -273,12 +275,15 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     });
   const recompute = new RecomputeRecorder();
   const selfies = new MemorySelfieStorage();
-  builder.overrideProvider(SelfieStorage).useValue(selfies);
+  const moduleBuilder = builder.overrideProvider(SelfieStorage).useValue(selfies);
+  for (const override of options.overrides ?? []) {
+    moduleBuilder.overrideProvider(override.token as never).useValue(override.value);
+  }
   if (!options.realRecompute) {
     builder.overrideProvider(RecomputeDispatcher).useValue(recompute);
   }
   if (options.attemptLimits === false) {
-    builder.overrideProvider(AttemptLimiter).useValue({ consume: () => Promise.resolve(), refund: () => Promise.resolve() });
+    moduleBuilder.overrideProvider(AttemptLimiter).useValue({ consume: () => Promise.resolve(), refund: () => Promise.resolve() });
   }
   const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ bufferLogs: true });
