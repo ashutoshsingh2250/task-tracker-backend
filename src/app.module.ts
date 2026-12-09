@@ -4,6 +4,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 import { AttendanceModule } from './attendance/attendance.module.js';
+import { AuditModule } from './audit/audit.module.js';
 import { AuthGuard } from './auth/auth.guard.js';
 import { AuthModule } from './auth/auth.module.js';
 import { LeaveModule } from './leave/leave.module.js';
@@ -56,6 +57,7 @@ export class AppModule {
         AuthModule,
         RbacModule,
         OrgModule,
+        AuditModule,
         ReportsModule,
         UsersModule,
         AttendanceModule,

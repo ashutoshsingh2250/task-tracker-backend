@@ -3,6 +3,8 @@ import { type DynamicModule, Module } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { LoggerModule } from 'nestjs-pino';
 import { ATTENDANCE_RECOMPUTE_QUEUE, AttendanceDayService } from './attendance/attendance-day.service.js';
+import { AUDIT_EXPORTS_QUEUE, AuditExportProcessor, AuditExportScheduler, AuditExportWorker } from './audit/audit-export.processor.js';
+import { AuditRepository } from './audit/audit-read.repository.js';
 import { AttendanceRecomputeProcessor, RecomputeSweepScheduler } from './attendance/attendance-recompute.processor.js';
 import { PunchRepository } from './attendance/punch.repository.js';
 import { RecomputeRepository } from './attendance/recompute.repository.js';
@@ -69,11 +71,16 @@ export class WorkerModule {
           { name: PUSH_NOTIFICATION_QUEUE },
           { name: NOTIFICATION_RECOVERY_QUEUE },
           { name: REPORT_EXPORTS_QUEUE },
+          { name: AUDIT_EXPORTS_QUEUE },
         ),
         PrismaModule.forRoot(env.DATABASE_URL),
         ReportsModule,
       ],
       providers: [
+        AuditRepository,
+        AuditExportWorker,
+        AuditExportProcessor,
+        AuditExportScheduler,
         { provide: Clock, useClass: SystemClock },
         { provide: SMTP_TRANSPORT, useFactory: () => createSmtpTransport(env, secrets) },
         { provide: NOTIFICATION_SENDER, inject: [SMTP_TRANSPORT], useFactory: (transport: Parameters<typeof notificationSmtpSender>[0]) => notificationSmtpSender(transport, env.SMTP_FROM) },

@@ -34,6 +34,7 @@ const EXPECTED_HOLDERS: Record<string, Subject[]> = {
   'leave:approve': ['TENANT_ADMIN', 'HR_ADMIN', 'MANAGER'],
   'timesheets:read': ['TENANT_ADMIN', 'HR_ADMIN', 'MANAGER', 'EMPLOYEE'],
   'timesheets:approve': ['TENANT_ADMIN', 'HR_ADMIN', 'MANAGER'],
+  'audit:read': ['TENANT_ADMIN'],
 };
 
 function heldBy(subject: Subject): readonly Permission[] {
@@ -192,6 +193,19 @@ describe('Permission matrix: every system role against every route', () => {
         'POST /timesheets/:userId/reject timesheets:approve',
       ].sort(),
     );
+  });
+
+  it('guards audit log and export routes with tenant-wide audit:read', () => {
+    const auditRoutes = routes
+      .filter((route) => route.path.startsWith('/audit-logs'))
+      .map((route) => `${route.method.toUpperCase()} ${route.path} ${route.access.kind === 'permission' ? route.access.permissions.join('+') : route.access.kind}`)
+      .sort();
+    expect(auditRoutes).toEqual([
+      'GET /audit-logs audit:read',
+      'GET /audit-logs/exports audit:read',
+      'GET /audit-logs/exports/:exportId audit:read',
+      'POST /audit-logs/exports audit:read',
+    ].sort());
   });
 
   it('guards notification self-service routes for any authenticated user and failures for settings:write', () => {
