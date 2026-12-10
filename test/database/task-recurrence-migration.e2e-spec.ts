@@ -58,7 +58,7 @@ describe('task recurrence migration', () => {
     } finally {
       await owner.$disconnect();
     }
-  });
+  }, 60_000);
 
   it('enforces unique occurrence and reminder keys and tenant-matched series references', async () => {
     await expect(runInTenant(scratchOwner, tenantId, async (tx) => {

@@ -45,7 +45,7 @@ export class ProblemDetailsFilter implements ExceptionFilter {
         title: exception.title,
         status: exception.status,
         detail: exception.detail,
-        errors: exception instanceof RequestValidationError ? exception.errors : undefined,
+        ...(exception instanceof RequestValidationError ? { errors: exception.errors } : {}),
         ...base,
       };
       headers = exception.headers;

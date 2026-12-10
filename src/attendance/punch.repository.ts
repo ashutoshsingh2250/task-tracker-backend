@@ -158,6 +158,7 @@ export class PunchRepository {
              t.timezone AS "tenantTimezone"
       FROM users u JOIN tenants t ON t.id = u."tenantId"
       WHERE u.id = ${userId}::uuid
+      FOR SHARE OF t
       FOR NO KEY UPDATE OF u`;
     return row ?? null;
   }

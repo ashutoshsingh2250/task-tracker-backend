@@ -26,6 +26,7 @@ import { RedisModule } from './redis/redis.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { TimesheetsModule } from './timesheets/timesheets.module.js';
 import { UsersModule } from './users/users.module.js';
+import { TenantsModule } from './tenants/tenants.module.js';
 
 export const DEFAULT_RATE_LIMIT = { ttl: 60_000, limit: 120 };
 
@@ -60,6 +61,7 @@ export class AppModule {
         AuditModule,
         ReportsModule,
         UsersModule,
+        TenantsModule,
         AttendanceModule,
         TasksModule,
         TimesheetsModule,
