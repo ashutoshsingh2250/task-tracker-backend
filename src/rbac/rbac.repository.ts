@@ -126,7 +126,7 @@ export class RbacRepository {
   }
 
   findUserSummary(tx: TenantTransaction, userId: string) {
-    return tx.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true, status: true } });
+    return tx.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true, status: true, mfaEnabledAt: true } });
   }
 
   /** Direct and indirect reports of a manager. UNION (not UNION ALL) stops at a cycle in the reporting line. */

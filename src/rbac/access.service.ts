@@ -50,6 +50,7 @@ export class AccessService {
         tenantId: ctx.tenantId,
         name: user.name,
         email: user.email,
+        mfaEnabled: user.mfaEnabledAt !== null,
         permissions: access.permissions(),
         grants: access.grants.map((grant) => ({
           roleId: grant.roleId,

@@ -46,6 +46,8 @@ describe('TOTP MFA', () => {
   it('enrolls with an encrypted secret and confirms with a first code', async () => {
     const user = await seedUser(owner, tenant.id);
     const { cookie } = await login(user.email);
+    const meBeforeEnrollment = await apiGet(t.server, '/auth/me').set('Cookie', cookie).expect(200);
+    expect(bodyOf<{ mfaEnabled: boolean }>(meBeforeEnrollment).mfaEnabled).toBe(false);
     const enrollment = await apiPost(t.server, '/auth/mfa/enroll').set('Cookie', cookie).expect(200);
     expect(enrollment.headers['cache-control']).toBe('no-store');
     const { secret, otpauthUri } = bodyOf<{ secret: string; otpauthUri: string }>(enrollment);
@@ -59,6 +61,8 @@ describe('TOTP MFA', () => {
     const confirmed = await apiPost(t.server, '/auth/mfa/confirm').set('Cookie', cookie).send({ code: totp(secret) }).expect(200);
     const codes = bodyOf<{ recoveryCodes: string[] }>(confirmed).recoveryCodes;
     expect(codes).toHaveLength(RECOVERY_CODE_COUNT);
+    const meAfterEnrollment = await apiGet(t.server, '/auth/me').set('Cookie', cookie).expect(200);
+    expect(bodyOf<{ mfaEnabled: boolean }>(meAfterEnrollment).mfaEnabled).toBe(true);
 
     const hashes = await runInTenant(owner, tenant.id, (tx) => tx.mfaRecoveryCode.findMany({ where: { userId: user.id } }));
     expect(hashes).toHaveLength(RECOVERY_CODE_COUNT);

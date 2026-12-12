@@ -168,6 +168,9 @@ export class MeResponse {
   @ApiProperty()
   email: string;
 
+  @ApiProperty({ description: 'Whether the signed-in user has enrolled in TOTP multi-factor authentication.' })
+  mfaEnabled: boolean;
+
   @ApiProperty({
     enum: PERMISSIONS,
     isArray: true,
