@@ -252,7 +252,7 @@ export class TimesheetsRepository {
   timesheetSettingsOf(settings: Prisma.JsonValue | null): TimesheetSettingsView {
     const raw = (settings as { timesheets?: unknown } | null)?.timesheets;
     const overrides = typeof raw === 'object' && raw !== null ? (raw as { workLogToleranceMinutes?: unknown }).workLogToleranceMinutes : undefined;
-    const value = typeof overrides === 'number' && Number.isInteger(overrides) ? Math.min(TOLERANCE_LIMITS.max, Math.max(TOLERANCE_LIMITS.min, overrides)) : DEFAULT_TOLERANCE_MINUTES;
+    const value = typeof overrides === 'number' && Number.isInteger(overrides) && overrides >= TOLERANCE_LIMITS.min && overrides <= TOLERANCE_LIMITS.max ? overrides : DEFAULT_TOLERANCE_MINUTES;
     return { workLogToleranceMinutes: value };
   }
   // ------------------------------------------------- names for reports

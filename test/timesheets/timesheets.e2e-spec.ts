@@ -63,7 +63,7 @@ describe('Timesheets', { timeout: 90_000 }, () => {
 
   /** The entry row straight from the database: the status and decider are read here, not through a route. */
   const dbEntry = (id: string) => runInTenant(owner, tenant.id, (tx) => tx.timeEntry.findUniqueOrThrow({ where: { id: id } }));
-  const submit = (cookie: string, week: string) => apiPost(t.server, '/timesheets/submit').set('Cookie', cookie).query({ week }).send({});
+  const submit = (cookie: string, week: string) => apiPost(t.server, '/timesheets/submit').set('Cookie', cookie).send({ week });
   const approve = (cookie: string, userId: string, week: string) => apiPost(t.server, `/timesheets/${userId}/approve`).set('Cookie', cookie).send({ week });
   const reject = (cookie: string, userId: string, week: string) => apiPost(t.server, `/timesheets/${userId}/reject`).set('Cookie', cookie).send({ week });
 
@@ -115,6 +115,13 @@ describe('Timesheets', { timeout: 90_000 }, () => {
       await apiPatch(t.server, `${BASE}/${linked.id}`).set('Cookie', e.cookie).send({ taskId: null }).expect(200);
     });
 
+    it('accepts a body week and normalizes a non-Monday date to its Monday', async () => {
+      const e = await person();
+      const thursday = inDays(-3);
+      await entryFor(e.cookie, thursday, 120).expect(201);
+      const response = bodyOf<{ week: string; status: string }>(await submit(e.cookie, thursday).expect(200));
+      expect(response).toMatchObject({ week: mondayOf(thursday), status: 'SUBMITTED' });
+    });
     it('lets the owner edit and delete an open entry, but not a submitted one, and not someone else\'s', async () => {
       const owner_ = await person();
       const other = await person();
@@ -136,6 +143,26 @@ describe('Timesheets', { timeout: 90_000 }, () => {
       expect(problemOf(await apiDelete(t.server, `${BASE}/${mine.id}`).set('Cookie', owner_.cookie).expect(409)).type).toMatch(/timesheet-entry-locked$/);
     });
 
+    it('enforces minute and note boundaries and rejects unknown fields', async () => {
+      const e = await person();
+      await entryFor(e.cookie, today(), 1).expect(201);
+      const max = bodyOf<EntryBody>(await entryFor(e.cookie, inDays(-1), 1440, { note: 'x'.repeat(500) }).expect(201));
+      expect(max.minutes).toBe(1440);
+
+      expect(problemOf(await entryFor(e.cookie, inDays(-2), 0).expect(400)).type).toMatch(/validation-failed$/);
+      expect(problemOf(await entryFor(e.cookie, inDays(-3), 1441).expect(400)).type).toMatch(/validation-failed$/);
+      expect(problemOf(await entryFor(e.cookie, inDays(-4), 60.5).expect(400)).type).toMatch(/validation-failed$/);
+      expect(problemOf(await entryFor(e.cookie, inDays(-5), 60, { note: 'x'.repeat(501) }).expect(400)).type).toMatch(/validation-failed$/);
+      expect(problemOf(await apiPost(t.server, BASE).set('Cookie', e.cookie).send({ workDate: inDays(-6), minutes: 60, extra: true }).expect(400)).type).toMatch(/validation-failed$/);
+    });
+
+    it('serializes concurrent entries for one user and day', async () => {
+      const e = await person();
+      const responses = await Promise.all([1, 2].map((minutes) => entryFor(e.cookie, today(), minutes)));
+      expect(responses.filter((response) => response.status === 201)).toHaveLength(1);
+      expect(responses.filter((response) => response.status === 409 && problemOf(response).type.match(/timesheet-day-entry-exists$/))).toHaveLength(1);
+      await expect(runInTenant(owner, tenant.id, (tx) => tx.timeEntry.count({ where: { userId: e.id, workDate: new Date(today() + 'T00:00:00Z') } }))).resolves.toBe(1);
+    });
     it('audits entry changes with ids, enums, and numbers only, never the note', async () => {
       const e = await person();
       const created = bodyOf<EntryBody>(await entryFor(e.cookie, today(), 240, { note: 'Personal context that must stay out' }).expect(201));
@@ -223,6 +250,22 @@ describe('Timesheets', { timeout: 90_000 }, () => {
       expect(problemOf(await approve(manager.cookie, e.id, mondayOf(today())).expect(409)).type).toMatch(/timesheet-entry-not-submitted$/);
     });
 
+    it('serializes competing approval and rejection decisions', async () => {
+      const e = await person();
+      const manager = await person({ role: 'MANAGER', scope: 'TENANT' });
+      const entry = bodyOf<EntryBody>(await entryFor(e.cookie, today(), 300).expect(201));
+      const week = mondayOf(today());
+      await submit(e.cookie, week).expect(200);
+      const beforeDecisionAudits = (await auditActions(owner, tenant.id)).filter((audit) => audit.action === 'timesheet_week.approved' || audit.action === 'timesheet_week.rejected');
+
+      const responses = await Promise.all([approve(manager.cookie, e.id, week), reject(manager.cookie, e.id, week)]);
+      expect(responses.filter((response) => response.status === 200)).toHaveLength(1);
+      expect(responses.filter((response) => response.status === 409 && problemOf(response).type.match(/timesheet-entry-not-submitted$/))).toHaveLength(1);
+      const row = await dbEntry(entry.id);
+      expect(['APPROVED', 'REJECTED']).toContain(row.status);
+      const actions = (await auditActions(owner, tenant.id)).filter((audit) => audit.action === 'timesheet_week.approved' || audit.action === 'timesheet_week.rejected');
+      expect(actions).toHaveLength(beforeDecisionAudits.length + 1);
+    });
     it('rejects a submitted week back to the owner, who can then edit and resubmit it', async () => {
       const e = await person();
       const manager = await person({ role: 'MANAGER', scope: 'TENANT' });
@@ -232,7 +275,7 @@ describe('Timesheets', { timeout: 90_000 }, () => {
       expect((await reject(manager.cookie, e.id, mondayOf(day))).status).toBe(200);
       expect((await dbEntry(entry.id)).status).toBe('REJECTED');
 
-      // Rejected stays the owner\'s to edit, then resubmit.
+      // Rejected stays the owner's to edit, then resubmit.
       await apiPatch(t.server, `${BASE}/${entry.id}`).set('Cookie', e.cookie).send({ minutes: 330 }).expect(200);
       const resubmit = bodyOf<{ status: string }>(await submit(e.cookie, mondayOf(day)).expect(200));
       expect(resubmit.status).toBe('SUBMITTED');
@@ -305,6 +348,12 @@ describe('Timesheets', { timeout: 90_000 }, () => {
   });
 
   describe('settings', () => {
+    it('falls back to the default for malformed stored tolerance values', async () => {
+      await runInTenant(owner, tenant.id, (tx) => tx.tenant.update({ where: { id: tenant.id }, data: { settings: { timesheets: { workLogToleranceMinutes: 481 } } } }));
+      expect(bodyOf<{ workLogToleranceMinutes: number }>(await apiGet(t.server, '/timesheets/settings').set('Cookie', admin).expect(200)).workLogToleranceMinutes).toBe(30);
+      await runInTenant(owner, tenant.id, (tx) => tx.tenant.update({ where: { id: tenant.id }, data: { settings: { timesheets: { workLogToleranceMinutes: 0 } } } }));
+      expect(bodyOf<{ workLogToleranceMinutes: number }>(await apiGet(t.server, '/timesheets/settings').set('Cookie', admin).expect(200)).workLogToleranceMinutes).toBe(0);
+    });
     it('reads the effective tolerance and only a tenant-scope settings:write changes it', async () => {
       const current = bodyOf<{ workLogToleranceMinutes: number }>(await apiGet(t.server, '/timesheets/settings').set('Cookie', admin).expect(200));
       expect(typeof current.workLogToleranceMinutes).toBe('number');

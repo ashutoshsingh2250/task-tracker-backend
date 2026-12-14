@@ -51,14 +51,23 @@ describe('Punch recompute queue', () => {
     const { user, cookie } = await employee();
     const body = bodyOf<{ punch: { workDate: string } }>(await punch(healthy, cookie).expect(201));
     const queue = healthy.app.get<Queue<RecomputeJob>>(getQueueToken(ATTENDANCE_RECOMPUTE_QUEUE));
-    const jobs = (await queue.getJobs(['waiting', 'delayed', 'prioritized'])).filter((job) => job.data.userId === user.id);
+    let jobs: Awaited<ReturnType<typeof queue.getJobs>> = [];
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      jobs = (await queue.getJobs(['waiting', 'active', 'delayed', 'prioritized'])).filter((job) => job.data.userId === user.id);
+      if (jobs.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     try {
       expect(jobs).toHaveLength(1);
       expect(jobs[0].name).toBe('recompute');
       expect(jobs[0].data).toEqual({ tenantId: tenant.id, userId: user.id, workDate: body.punch.workDate });
       expect(jobs[0].opts.attempts).toBe(5);
     } finally {
-      await Promise.all(jobs.map((job) => job.remove()));
+      await Promise.all(jobs.map(async (job) => {
+        if ((await job.getState()) !== 'active') {
+          await job.remove();
+        }
+      }));
     }
   });
 

@@ -113,11 +113,11 @@ export class TimesheetsWeekController {
   submit(
     @CurrentUser() user: AuthContext,
     @CurrentAccess() access: Access,
-    @Query() query: WeekSubmitQueryDto,
+    @Body() body: WeekSubmitQueryDto,
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<SubmitResult> {
-    return this.service.submit(user, access, query, requestMeta(request, response));
+    return this.service.submit(user, access, body, requestMeta(request, response));
   }
 
   @RequirePermission('timesheets:read')

@@ -1,6 +1,24 @@
 import { describe, expect, it } from 'vitest';
+import { TimesheetsRepository } from './timesheets.repository.js';
 import { dayOverrun, inWeek, isValidLoggedMinutes, startOfWeek, weekDates } from './timesheets-rules.js';
 
+describe('timesheetSettingsOf', () => {
+  const repository = new TimesheetsRepository();
+
+  it.each([
+    [null, 30],
+    [{}, 30],
+    [{ timesheets: {} }, 30],
+    [{ timesheets: { workLogToleranceMinutes: '30' } }, 30],
+    [{ timesheets: { workLogToleranceMinutes: 30.5 } }, 30],
+    [{ timesheets: { workLogToleranceMinutes: -1 } }, 30],
+    [{ timesheets: { workLogToleranceMinutes: 481 } }, 30],
+    [{ timesheets: { workLogToleranceMinutes: 0 } }, 0],
+    [{ timesheets: { workLogToleranceMinutes: 480 } }, 480],
+  ])('normalizes %j to %i', (settings, expected) => {
+    expect(repository.timesheetSettingsOf(settings as never).workLogToleranceMinutes).toBe(expected);
+  });
+});
 describe('startOfWeek', () => {
   it('maps every weekday of the week to its Monday', () => {
     expect(startOfWeek('2026-02-23')).toBe('2026-02-23'); // Monday
