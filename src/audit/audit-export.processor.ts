@@ -5,7 +5,7 @@ import type { Job, Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { REPORT_STORAGE, type ExportStorage } from '../reports/export-storage.js';
 import { AuditRepository, type AuditFilters } from './audit-read.repository.js';
-import { auditView } from './audit.service.js';
+import { auditView } from './audit-view.js';
 
 export const AUDIT_EXPORTS_QUEUE = 'audit-exports';
 export const AUDIT_EXPORTS_SCHEDULER = 'audit-exports-recovery';

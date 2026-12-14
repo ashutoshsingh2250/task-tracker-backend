@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { auditView, cleanFilters, decodeAuditCursor, encodeAuditCursor, validateFilters } from './audit.service.js';
+import { auditView } from './audit-view.js';
+import { cleanFilters, decodeAuditCursor, encodeAuditCursor, validateFilters } from './audit.service.js';
 import { buildAuditCsv } from './audit-export.processor.js';
 
 const row = {

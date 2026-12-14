@@ -11,8 +11,9 @@ import type { Access } from '../rbac/access.js';
 import { Clock } from '../common/clock.js';
 import { ExportStorageUnavailableError } from '../reports/reports.errors.js';
 import { AUDIT_EXPORTS_QUEUE, type AuditExportJob } from './audit-export.processor.js';
-import { AuditRepository, type AuditFilters, type AuditRecord } from './audit-read.repository.js';
+import { AuditRepository, type AuditFilters } from './audit-read.repository.js';
 import { REPORT_STORAGE, type ExportStorage } from '../reports/export-storage.js';
+import { auditView } from './audit-view.js';
 
 const MAX_WINDOW_MS = 366 * 24 * 60 * 60 * 1000;
 
@@ -79,23 +80,6 @@ export class AuditService {
     if (!access.has('audit:read')) throw new PermissionDeniedError();
     if (!access.grantsFor('audit:read').some((grant) => grant.scope === 'TENANT')) throw new OutOfScopeError('Audit records require tenant-wide audit:read access.');
   }
-}
-
-export function auditView(row: AuditRecord) {
-  return {
-    id: row.id.toString(),
-    actorId: row.actorId,
-    actorType: row.actorType,
-    action: row.action,
-    entityType: row.entityType,
-    entityId: row.entityId,
-    before: row.before,
-    after: row.after,
-    ip: row.ip,
-    userAgent: row.userAgent,
-    requestId: row.requestId,
-    createdAt: row.createdAt.toISOString(),
-  };
 }
 
 export function validateFilters(filters: AuditFilters): void {
