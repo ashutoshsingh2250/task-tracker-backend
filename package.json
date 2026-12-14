@@ -17,6 +17,7 @@
     "worker:prod": "node dist/worker.js",
     "openapi:export": "node dist/export-openapi.js",
     "tenant:create": "node dist/cli/create-tenant.js",
+    "org:seed-demo": "node dist/cli/seed-org-demo.js",
     "user:unlock": "node dist/cli/unlock-user.js",
     "roles:sync": "node dist/cli/sync-roles.js",
     "lint": "eslint .",
