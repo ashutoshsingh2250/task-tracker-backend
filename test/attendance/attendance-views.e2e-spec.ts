@@ -882,6 +882,7 @@ describe('Attendance views and flagged-punch review', { timeout: 60_000 }, () =>
         timezone: string;
         shift: { id: string; name: string; startTime: string; endTime: string; breakMinutes: number; graceMinutes: number; workingDays: string[] } | null;
         day: { status: string; firstIn: string | null; lastOut: string | null; workedMinutes: number } | null;
+        punches: { type: string; status: string; flags: string[]; occurredAt: string }[];
       }>(response);
       expect(schedule.workDate).toBe(today());
       expect(schedule.timezone).toBe(TZ);
