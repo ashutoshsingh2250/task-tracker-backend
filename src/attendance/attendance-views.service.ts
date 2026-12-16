@@ -3,7 +3,7 @@ import type { AuthContext, RequestMeta } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
 import { type NameCursor, type Page, pageRequest, toKeyedPage } from '../common/pagination.js';
 import { RequestValidationError } from '../common/problems.js';
-import { addDays } from '../common/timezone.js';
+import { addDays, localDate } from '../common/timezone.js';
 import { hasOpenSession } from '../geo/punch-evaluation.js';
 import type { AttendanceStatus, AttendanceViewKind } from '../generated/prisma/client.js';
 import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
@@ -12,7 +12,7 @@ import { NotFoundError, OutOfScopeError } from '../rbac/rbac.errors.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { auditAttendanceChange } from './attendance-common.js';
 import { AttendanceDayService } from './attendance-day.service.js';
-import { fromDateColumn, isCalendarDate, toDateColumn } from './attendance-rules.js';
+import { formatLocalTime, fromDateColumn, isCalendarDate, toDateColumn, workingDaysFor, type WeekdayValue } from './attendance-rules.js';
 import {
   AttendanceViewsRepository,
   type BoardCursor,
@@ -79,6 +79,22 @@ export interface RegisterEntry extends StoredDayView {
   regularization: RegularizationSummary;
 }
 
+export interface MyScheduleView {
+  workDate: string;
+  timezone: string;
+  day: { status: string; firstIn: string | null; lastOut: string | null; workedMinutes: number } | null;
+  punches: { id: string; type: 'IN' | 'OUT'; occurredAt: string; status: string; flags: string[] }[];
+  shift: {
+    id: string;
+    name: string;
+    startTime: string;
+    endTime: string;
+    breakMinutes: number;
+    graceMinutes: number;
+    workingDays: WeekdayValue[];
+  } | null;
+}
+
 /** A flagged punch in the queue: no position, device, or selfie key. */
 export interface FlaggedPunchView {
   id: string;
@@ -120,6 +136,31 @@ export class AttendanceViewsService {
     private readonly notifications: NotificationEventService,
     @Inject(SelfieStorage) private readonly selfies: SelfieStorage,
   ) {}
+
+  /** The authenticated user's assigned shift for the current site-local work date. */
+  async mySchedule(ctx: AuthContext): Promise<MyScheduleView> {
+    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+      const timezone = await this.repo.selfScheduleTimezone(tx, ctx.userId);
+      if (!timezone) throw new NotFoundError('The signed-in user was not found.');
+      const workDate = localDate(this.clock.now(), timezone);
+      const { assignment, day, punches } = await this.repo.selfShiftAssignment(tx, ctx.userId, workDate);
+      return {
+        workDate,
+        timezone,
+        day: day ? { status: day.status, firstIn: day.firstIn?.toISOString() ?? null, lastOut: day.lastOut?.toISOString() ?? null, workedMinutes: day.workedMinutes } : null,
+        punches: punches.map((punch) => ({ ...punch, occurredAt: punch.occurredAt.toISOString() })),
+        shift: assignment ? {
+          id: assignment.shift.id,
+          name: assignment.shift.name,
+          startTime: formatLocalTime(assignment.shift.startMinute),
+          endTime: formatLocalTime(assignment.shift.endMinute),
+          breakMinutes: assignment.shift.breakMinutes,
+          graceMinutes: assignment.shift.graceMinutes,
+          workingDays: workingDaysFor(assignment.shift.weeklyOff),
+        } : null,
+      };
+    });
+  }
 
   /**
    * Who is checked in now, decided as the punch state check decides it: the last counted device punch is a

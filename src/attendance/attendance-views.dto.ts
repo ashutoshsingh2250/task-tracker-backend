@@ -134,6 +134,78 @@ export class RegisterPage {
   nextCursor: string | null;
 }
 
+export class MyScheduleShiftResponse {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+
+  @ApiProperty()
+  name: string;
+
+  @ApiProperty({ example: '09:00', description: 'Local time at the employee\'s site.' })
+  startTime: string;
+
+  @ApiProperty({ example: '18:00', description: 'Local time at the employee\'s site; earlier than startTime means next day.' })
+  endTime: string;
+
+  @ApiProperty()
+  breakMinutes: number;
+
+  @ApiProperty()
+  graceMinutes: number;
+
+  @ApiProperty({ type: [String], enum: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'] })
+  workingDays: Array<'MON' | 'TUE' | 'WED' | 'THU' | 'FRI' | 'SAT' | 'SUN'>;
+}
+
+export class MyScheduleDayResponse {
+  @ApiProperty()
+  status: string;
+
+  @ApiProperty({ format: 'date-time', nullable: true, type: String })
+  firstIn: string | null;
+
+  @ApiProperty({ format: 'date-time', nullable: true, type: String })
+  lastOut: string | null;
+
+  @ApiProperty()
+  workedMinutes: number;
+}
+
+export class MySchedulePunchResponse {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+
+  @ApiProperty({ enum: ['IN', 'OUT'] })
+  type: 'IN' | 'OUT';
+
+  @ApiProperty({ format: 'date-time' })
+  occurredAt: string;
+
+  @ApiProperty({ enum: ['ACCEPTED', 'FLAGGED', 'REJECTED'] })
+  status: string;
+
+  @ApiProperty({ type: [String] })
+  flags: string[];
+}
+
+/** The authenticated user's assigned shift for their current site-local work date. */
+export class MyScheduleResponse {
+  @ApiProperty({ format: 'date' })
+  workDate: string;
+
+  @ApiProperty({ description: 'IANA timezone used for workDate and shift times.' })
+  timezone: string;
+
+  @ApiProperty({ type: MyScheduleShiftResponse, nullable: true, description: 'Null when no shift assignment covers this work date.' })
+  shift: MyScheduleShiftResponse | null;
+
+  @ApiProperty({ type: MyScheduleDayResponse, nullable: true, description: 'The signed-in user\'s stored attendance summary for this work date.' })
+  day: MyScheduleDayResponse | null;
+
+  @ApiProperty({ type: [MySchedulePunchResponse], description: 'The signed-in user\'s punches for this work date, without location or device data.' })
+  punches: MySchedulePunchResponse[];
+}
+
 export class SiteRefResponse {
   @ApiProperty({ format: 'uuid' })
   id: string;

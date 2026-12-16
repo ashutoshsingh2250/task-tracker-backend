@@ -129,6 +129,7 @@ describe('Permission matrix: every system role against every route', () => {
         'POST /attendance/regularization-requests/:requestId/approve attendance:approve',
         'POST /attendance/regularization-requests/:requestId/reject attendance:approve',
         'GET /attendance/live-board attendance:read',
+        'GET /attendance/me/schedule attendance:read',
         'GET /attendance/register attendance:read',
         'GET /attendance/flagged-punches attendance:approve',
         'POST /attendance/punches/:punchId/review attendance:approve',

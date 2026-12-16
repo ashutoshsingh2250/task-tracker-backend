@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { type AttendanceStatus, type AttendanceViewKind, Prisma, type PunchReviewDecision } from '../generated/prisma/client.js';
 import type { TenantTransaction } from '../prisma/prisma.service.js';
-import { toDateColumn } from './attendance-rules.js';
+import { toDateColumn, type WeekdayValue } from './attendance-rules.js';
 
 /** Placement filters on the people listed. departmentIds is a department and every department under it. */
 export interface PlacementFilter {
@@ -145,6 +145,55 @@ export type MapFence = Prisma.GeofenceGetPayload<{ select: typeof MAP_FENCE_SELE
 /** Manager and admin views of attendance, and flagged-punch reviews (deliverable 8e). */
 @Injectable()
 export class AttendanceViewsRepository {
+  /** Timezone for the signed-in user's local work date. */
+  async selfScheduleTimezone(tx: TenantTransaction, userId: string): Promise<string | null> {
+    const user = await tx.user.findUnique({
+      where: { id: userId },
+      select: {
+        tenant: { select: { timezone: true } },
+        site: { select: { timezone: true, deletedAt: true } },
+      },
+    });
+    if (!user) return null;
+    return user.site && user.site.deletedAt === null ? user.site.timezone : user.tenant.timezone;
+  }
+
+  /** The signed-in user's shift assignment for one local work date. */
+  async selfShiftAssignment(
+    tx: TenantTransaction,
+    userId: string,
+    workDate: string,
+  ): Promise<{
+    assignment: { id: string; shift: { id: string; name: string; startMinute: number; endMinute: number; breakMinutes: number; graceMinutes: number; weeklyOff: WeekdayValue[] } } | null;
+    day: { status: string; firstIn: Date | null; lastOut: Date | null; workedMinutes: number } | null;
+    punches: { id: string; type: 'IN' | 'OUT'; occurredAt: Date; status: string; flags: string[] }[];
+  }> {
+    const date = toDateColumn(workDate);
+    const assignment = await tx.shiftAssignment.findFirst({
+      where: {
+        userId,
+        startDate: { lte: date },
+        OR: [{ endDate: null }, { endDate: { gte: date } }],
+        shift: { deletedAt: null },
+      },
+      orderBy: { startDate: 'desc' },
+      select: {
+        id: true,
+        shift: { select: { id: true, name: true, startMinute: true, endMinute: true, breakMinutes: true, graceMinutes: true, weeklyOff: true } },
+      },
+    });
+    const day = await tx.attendanceDay.findUnique({
+      where: { userId_workDate: { userId, workDate: date } },
+      select: { status: true, firstIn: true, lastOut: true, workedMinutes: true },
+    });
+    const punches = await tx.punch.findMany({
+      where: { userId, workDate: date },
+      orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, type: true, occurredAt: true, status: true, flags: true },
+    });
+    return { assignment, day, punches };
+  }
+
   /** The ids of the users a scope filter and placement filter match. */
   async userIds(tx: TenantTransaction, users: Prisma.UserWhereInput, placement: PlacementFilter): Promise<string[]> {
     const rows = await tx.user.findMany({ where: { AND: [users, placementWhere(placement)] }, select: { id: true } });

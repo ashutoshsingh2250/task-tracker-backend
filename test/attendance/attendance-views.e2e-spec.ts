@@ -868,10 +868,43 @@ describe('Attendance views and flagged-punch review', { timeout: 60_000 }, () =>
     });
   });
 
+  describe('my schedule', () => {
+    it("returns only the signed-in employee's shift for the current site-local work date", async () => {
+      const employee = await puncher();
+      await punchAt(employee.id, 'IN', today(), at(today(), 9 * 60));
+      await recompute(employee.id, today());
+      const response = await apiGet(t.server, '/attendance/me/schedule')
+        .set('Cookie', employee.cookie)
+        .expect(200)
+        .expect('Cache-Control', 'no-store');
+      const schedule = bodyOf<{
+        workDate: string;
+        timezone: string;
+        shift: { id: string; name: string; startTime: string; endTime: string; breakMinutes: number; graceMinutes: number; workingDays: string[] } | null;
+        day: { status: string; firstIn: string | null; lastOut: string | null; workedMinutes: number } | null;
+      }>(response);
+      expect(schedule.workDate).toBe(today());
+      expect(schedule.timezone).toBe(TZ);
+      expect(schedule.shift).toMatchObject({ startTime: '09:00', endTime: '18:00', breakMinutes: 60, workingDays: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'] });
+      expect(schedule.day).toMatchObject({ status: 'INCOMPLETE', firstIn: at(today(), 9 * 60).toISOString(), lastOut: null });
+      expect(schedule.punches).toMatchObject([{ type: 'IN', status: 'ACCEPTED', flags: [], occurredAt: at(today(), 9 * 60).toISOString() }]);
+      expect(Object.keys(schedule).sort()).toEqual(['day', 'punches', 'shift', 'timezone', 'workDate']);
+
+      const unassigned = await approver('EMPLOYEE', 'SELF');
+      expect(bodyOf<{ shift: object | null }>(await apiGet(t.server, '/attendance/me/schedule').set('Cookie', unassigned.cookie).expect(200)).shift).toBeNull();
+    });
+  });
+
   it('keeps every route inside the tenant', async () => {
     const other = await seedTenant(owner);
     const otherAdmin = await seedSignedInUser(owner, t.server, other, 'TENANT_ADMIN');
     const otherSite = await createUnit(t.server, otherAdmin.cookie, 'sites', {});
+    const otherShift = await createShiftViaApi(t.server, otherAdmin.cookie);
+    await apiPost(t.server, '/shift-assignments').set('Cookie', otherAdmin.cookie).send({ userId: otherAdmin.user.id, shiftId: otherShift, effectiveFrom: daysAgo(40) }).expect(201);
+    const ownSchedule = bodyOf<{ shift: { id: string } | null }>(await apiGet(t.server, '/attendance/me/schedule').set('Cookie', admin).expect(200));
+    const otherSchedule = bodyOf<{ shift: { id: string } | null }>(await apiGet(t.server, '/attendance/me/schedule').set('Cookie', otherAdmin.cookie).expect(200));
+    expect(ownSchedule.shift?.id).not.toBe(otherShift);
+    expect(otherSchedule.shift?.id).toBe(otherShift);
     const person = await subject();
     const punch = await punchAt(person, 'IN', today(), minutesAgo(30), { flags: ['LOW_ACCURACY'], selfieKey: selfieKeyFor(person) });
     await storeDay(person, daysAgo(1));

@@ -22,6 +22,7 @@ import {
   FlaggedPunchPage,
   LiveBoardPage,
   MAX_REGISTER_DAYS,
+  MyScheduleResponse,
   PlacementQueryDto,
   PunchReviewResultResponse,
   RegisterPage,
@@ -59,6 +60,14 @@ export class AttendanceViewsController {
   @ApiForbiddenResponse({ description: 'out-of-scope when userId is outside your attendance:read scope.' })
   register(@CurrentUser() user: AuthContext, @CurrentAccess() access: Access, @Query() query: RegisterQueryDto): Promise<RegisterPage> {
     return this.views.register(user, access, query);
+  }
+
+  @RequirePermission('attendance:read')
+  @Get('me/schedule')
+  @Header('Cache-Control', 'no-store')
+  @ApiOkResponse({ type: MyScheduleResponse, description: "The signed-in user's shift and attendance timeline for today's site-local work date. Punches include no location or device data." })
+  mySchedule(@CurrentUser() user: AuthContext): Promise<MyScheduleResponse> {
+    return this.views.mySchedule(user);
   }
 
   @RequirePermission('attendance:approve')
