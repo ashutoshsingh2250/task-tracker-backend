@@ -6,6 +6,7 @@ import type { PrismaClient, Tenant } from '../generated/prisma/client.js';
 import { runInTenant } from '../prisma/prisma.service.js';
 import { assignDefaultEmployee, assignTenantAdmin, seedSystemRoles } from '../rbac/seed-system-roles.js';
 import { seedTaskStatuses } from '../tasks/seed-task-statuses.js';
+import { invitationExpiry } from '../users/invitation/invitation.js';
 
 export interface FirstAdminInput {
   email: string;
@@ -86,7 +87,7 @@ export async function createTenant(owner: PrismaClient, input: CreateTenantInput
       return { ...tenant, adminUserId: null };
     }
     const user = await tx.user.create({
-      data: { tenantId: id, email: admin.email, name: admin.name, status: 'INVITED' },
+      data: { tenantId: id, email: admin.email, name: admin.name, status: 'INVITED', invitationExpiresAt: invitationExpiry(new Date()) },
       select: { id: true, status: true },
     });
     await writeAudit(tx, {
