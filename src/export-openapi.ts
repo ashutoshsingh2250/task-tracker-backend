@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { AppModule } from './app.module.js';
+import { OperatorModule } from './tenants/operator.js';
 import { API_PREFIX } from './bootstrap.js';
 import { parseEnv } from './config/env.js';
 import type { Secrets } from './config/secrets.js';
@@ -23,4 +24,9 @@ const secrets: Secrets = { sessionSecret: Buffer.alloc(32), mfaEncryptionKey: Bu
 
 const outputPath = process.argv[2] ?? 'openapi.json';
 const document = await generateOpenApiDocument(AppModule.forRoot(env, secrets), API_PREFIX);
+const operator = await generateOpenApiDocument(OperatorModule.register(null), API_PREFIX);
+for (const path of Object.values(operator.paths)) path.servers = [{ url: 'http://127.0.0.1:4010' }];
+Object.assign(document.paths, operator.paths);
+Object.assign(document.components!.schemas!, operator.components!.schemas);
+document.components!.securitySchemes!.operator = { type: 'http', scheme: 'bearer' };
 writeFileSync(outputPath, serializeOpenApiDocument(document));

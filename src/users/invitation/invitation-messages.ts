@@ -25,8 +25,8 @@ const INVITATION: Record<Locale, (m: InvitationMessage, expires: string | null) 
     text: [
       `${m.tenantName} added you to Task Tracker. Set a password to sign in:`,
       [
-        `1. Open ${m.signInUrl}`,
-        '2. Choose "Forgot password".',
+        `1. Open ${m.signInUrl}/reset?invite=1`,
+        '2. Request a code. You can also use "Forgot password" on the sign-in page.',
         `3. Enter this email address: ${m.email}`,
         '4. Enter the code we email you, then choose your password.',
       ].join('\n'),
@@ -41,8 +41,8 @@ const INVITATION: Record<Locale, (m: InvitationMessage, expires: string | null) 
     text: [
       `${m.tenantName} ने आपको Task Tracker में जोड़ा है। साइन इन करने के लिए पासवर्ड सेट करें:`,
       [
-        `1. ${m.signInUrl} खोलें`,
-        '2. "पासवर्ड भूल गए" चुनें।',
+        `1. ${m.signInUrl}/reset?invite=1 खोलें`,
+        '2. कोड माँगें। आप साइन इन पेज पर "पासवर्ड भूल गए" भी चुन सकते हैं।',
         `3. यह ईमेल पता दर्ज करें: ${m.email}`,
         '4. हम जो कोड ईमेल करेंगे उसे दर्ज करें, फिर अपना पासवर्ड चुनें।',
       ].join('\n'),
