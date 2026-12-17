@@ -191,6 +191,6 @@ describe('Attendance configuration tenant isolation', () => {
       await tx.holiday.count({ where: { id: { in: [bIds.holiday, bIds.siteHoliday] } } }),
       await tx.site.findUniqueOrThrow({ where: { id: bIds.site } }),
     ] as const);
-    expect([intact[0].active, intact[0].radiusM, intact[1].deletedAt, intact[2], intact[3], intact[4].outsideFencePolicy]).toEqual([true, 100, null, 1, 2, 'BLOCK']);
+    expect([intact[0].active, intact[0].radiusM, intact[1].deletedAt, intact[2], intact[3], intact[4].outsideFencePolicy]).toEqual([true, 500, null, 1, 2, 'BLOCK']);
   });
 });

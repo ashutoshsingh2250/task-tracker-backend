@@ -838,7 +838,7 @@ describe('Attendance views and flagged-punch review', { timeout: 60_000 }, () =>
       expect(map.punches.map((p) => p.id)).toEqual([inside, outside]);
       expect(map.punches[0]).toMatchObject({ position: GATE, accuracyM: 12, flags: [], hasSelfie: true, review: null });
       expect(map.punches[1]).toMatchObject({ position: FAR, flags: ['OUTSIDE_GEOFENCE'], review: { decision: 'ACKNOWLEDGED' } });
-      expect(map.geofences).toEqual([{ id: gateFence, name: expect.any(String) as string, center: GATE, radiusM: 100, active: true }]);
+      expect(map.geofences).toEqual([{ id: gateFence, name: expect.any(String) as string, center: GATE, radiusM: 500, active: true }]);
       expect(JSON.stringify(map)).not.toContain(selfieKey);
       expect(keysDeep(map)).not.toContain('selfieKey');
 

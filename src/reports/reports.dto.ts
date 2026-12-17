@@ -187,6 +187,9 @@ export class TodayLeave {
 /** The role-based Today screen (PROJECT_SPEC.md Section 8.8). */
 export class TodayResponse {
   @ApiProperty()
+  accuracyThresholdM: number;
+
+  @ApiProperty()
   asOf: string;
 
   @ApiProperty()

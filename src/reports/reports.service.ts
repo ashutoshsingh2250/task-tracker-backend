@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { writeAudit } from '../audit/audit.repository.js';
 import { type AuthContext, type RequestMeta } from '../auth/auth-context.js';
+import { AttendancePolicyService } from '../attendance/attendance-policy.service.js';
 import { Clock } from '../common/clock.js';
 import { RequestValidationError } from '../common/problems.js';
 import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
@@ -37,6 +38,7 @@ export class ReportsService {
     private readonly clock: Clock,
     @Inject(REPORT_STORAGE) private readonly storage: ExportStorage,
     @Inject(getQueueToken(REPORT_EXPORTS_QUEUE)) private readonly exports: Queue<ExportJob>,
+    private readonly policies: AttendancePolicyService,
   ) {}
 
   /** The catalog of reports a caller can read or export. */
@@ -221,11 +223,16 @@ export class ReportsService {
       const flagged = await tx.punch.count({ where: { status: 'FLAGGED', source: { not: 'REGULARIZATION' }, reviews: { none: {} }, userId: { not: ctx.userId }, user: userWhere } });
       const taskRows = await tx.task.findMany({ where: { deletedAt: null, assignee: userWhere, status: { category: { not: 'DONE' } }, dueAt: { gte: zonedInstant(today, 0, timezone), lt: now } }, select: { id: true, title: true, dueAt: true, priority: true } });
       const balanceRows = await tx.leaveBalance.findMany({ where: { user: userWhere, year: Number(today.slice(0, 4)) }, select: { balanceDays: true, usedDays: true, leaveType: { select: { name: true } } } });
+      const actor = await tx.user.findUniqueOrThrow({ where: { id: ctx.userId }, select: { site: true } });
+      const policy = actor.site && !actor.site.deletedAt
+        ? await this.policies.effectivePolicyForSite(tx, ctx.tenantId, actor.site)
+        : await this.policies.effectivePolicyForTenant(tx, ctx.tenantId);
       const myDay = dayRows.find((d) => d.userId === ctx.userId) ?? null;
       return {
         asOf: now.toISOString(),
         date: today,
         punchState: myDay ? { status: myDay.status, workedMinutes: myDay.workedMinutes, firstIn: myDay.firstIn?.toISOString() ?? null, lastOut: myDay.lastOut?.toISOString() ?? null } : null,
+        accuracyThresholdM: policy.accuracyThresholdM,
         flaggedCount: flagged,
         dueTasks: taskRows.slice(0, 10).map((t) => ({ id: t.id, title: t.title, dueAt: t.dueAt!.toISOString(), priority: t.priority })),
         leave: balanceRows.map((b) => ({ type: b.leaveType.name, balance: b.balanceDays.toNumber(), used: b.usedDays.toNumber(), remaining: b.balanceDays.toNumber() - b.usedDays.toNumber() })),
@@ -236,6 +243,7 @@ export class ReportsService {
 
 /** Today's view shape, documented for the controller. */
 export interface TodayView {
+  accuracyThresholdM: number;
   asOf: string;
   date: string;
   punchState: { status: string; workedMinutes: number; firstIn: string | null; lastOut: string | null } | null;

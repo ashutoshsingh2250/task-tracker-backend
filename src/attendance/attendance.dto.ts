@@ -35,7 +35,7 @@ import {
 } from './attendance-rules.js';
 
 export const MAX_ACTIVE_GEOFENCES_PER_SITE = 20;
-export const GEOFENCE_RADIUS = { min: 20, max: 5000, default: 100 } as const;
+export const GEOFENCE_RADIUS = { min: 20, max: 5000, default: 500 } as const;
 export const MAX_BULK_ASSIGNMENT_USERS = 500;
 
 /** Optional; null is allowed and means "remove the override" or "clear the value". */

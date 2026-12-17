@@ -345,7 +345,7 @@ model Geofence {
   name      String
   centerLat Decimal  @db.Decimal(9, 6)
   centerLng Decimal  @db.Decimal(9, 6)
-  radiusM   Int      @default(100)
+  radiusM   Int      @default(500)
   active    Boolean  @default(true)
   createdAt DateTime @default(now()) @db.Timestamptz
   updatedAt DateTime @updatedAt @db.Timestamptz

@@ -51,7 +51,7 @@ describe('Geofences', () => {
     const created = bodyOf<Fence>(
       await apiPost(t.server, fences(site)).set('Cookie', admin).send({ name: ' Main gate ', center: { lat: 18.52043219, lng: 73.85674449 } }).expect(201),
     );
-    expect(created).toMatchObject({ siteId: site, name: 'Main gate', center: { lat: 18.520432, lng: 73.856744 }, radiusM: 100, active: true });
+    expect(created).toMatchObject({ siteId: site, name: 'Main gate', center: { lat: 18.520432, lng: 73.856744 }, radiusM: 500, active: true });
 
     expect(bodyOf<Fence>(await apiGet(t.server, `${fences(site)}/${created.id}`).set('Cookie', manager).expect(200)).name).toBe('Main gate');
     const updated = bodyOf<Fence>(
@@ -64,7 +64,7 @@ describe('Geofences', () => {
     expect(row.active).toBe(false);
     const audits = await auditActions(owner, tenant.id, created.id);
     expect(audits.map((a) => a.action)).toEqual(['geofence.created', 'geofence.updated', 'geofence.deactivated']);
-    expect(audits[1].before).toMatchObject({ radiusM: 100, center: { lat: 18.520432, lng: 73.856744 } });
+    expect(audits[1].before).toMatchObject({ radiusM: 500, center: { lat: 18.520432, lng: 73.856744 } });
     expect(audits[1].after).toMatchObject({ radiusM: 250, center: { lat: -33.8688, lng: 151.2093 } });
     expect(audits[2].before).toMatchObject({ active: true });
     expect(audits[2].after).toMatchObject({ active: false });
