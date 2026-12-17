@@ -61,8 +61,13 @@ export class AuthController {
   @AnyAuthenticated()
   @Get('session')
   @ApiOkResponse({ type: SessionResponse })
-  session(@CurrentUser() user: AuthContext): SessionResponse {
-    return { userId: user.userId, tenantId: user.tenantId, sessionId: user.sessionId };
+  async session(@CurrentUser() user: AuthContext): Promise<SessionResponse> {
+    return {
+      userId: user.userId,
+      tenantId: user.tenantId,
+      sessionId: user.sessionId,
+      hasAttendanceConsent: await this.auth.hasAttendanceConsent(user),
+    };
   }
 
   @Public()

@@ -39,6 +39,9 @@ export class SessionResponse {
 
   @ApiProperty({ format: 'uuid' })
   sessionId: string;
+
+  @ApiProperty({ description: 'Whether the signed-in user accepted the attendance location consent.' })
+  hasAttendanceConsent: boolean;
 }
 
 export class PasswordResetRequestDto {

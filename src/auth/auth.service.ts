@@ -62,6 +62,10 @@ interface ResolvedAccount {
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
 
+  hasAttendanceConsent(user: AuthContext): Promise<boolean> {
+    return this.prisma.withTenant(user.tenantId, (tx) => this.repo.hasAttendanceConsent(tx, user.userId));
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly repo: AuthRepository,

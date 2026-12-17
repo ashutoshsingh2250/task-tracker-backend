@@ -34,6 +34,11 @@ export class AuthRepository {
     return tx.user.findUnique({ where: { id: userId }, select: AUTH_USER_SELECT });
   }
 
+  async hasAttendanceConsent(tx: TenantTransaction, userId: string): Promise<boolean> {
+    const user = await tx.user.findUnique({ where: { id: userId }, select: { consentAt: true } });
+    return Boolean(user?.consentAt);
+  }
+
   updateUser(tx: TenantTransaction, userId: string, data: Prisma.UserUpdateInput): Promise<AuthUser> {
     return tx.user.update({ where: { id: userId }, data, select: AUTH_USER_SELECT });
   }

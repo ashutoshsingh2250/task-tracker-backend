@@ -20,7 +20,7 @@ import {
 
 type Tenant = Awaited<ReturnType<typeof seedTenant>>;
 type User = Awaited<ReturnType<typeof seedUser>>;
-type SessionBody = { userId: string; tenantId: string; sessionId: string };
+type SessionBody = { userId: string; tenantId: string; sessionId: string; hasAttendanceConsent: boolean };
 
 describe('Login, session cookie, and logout', () => {
   let t: TestApp;
@@ -49,7 +49,7 @@ describe('Login, session cookie, and logout', () => {
     const cookie = sessionCookieFrom(response);
     const session = await apiGet(t.server, '/auth/session').set('Cookie', cookie.header).expect(200);
     const { sessionId, ...ids } = bodyOf<SessionBody>(session);
-    expect(ids).toEqual({ userId: user.id, tenantId: tenant.id });
+    expect(ids).toEqual({ userId: user.id, tenantId: tenant.id, hasAttendanceConsent: false });
     expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
 
     const audits = await auditActions(owner, tenant.id, sessionId);
@@ -239,7 +239,9 @@ describe('Login, session cookie, and logout', () => {
   describe('consent', () => {
     it('records consentVersion and consentAt for the signed-in user, with an audit row', async () => {
       const cookie = sessionCookieFrom(await login(user.email).expect(200)).header;
+      expect(bodyOf<SessionBody>(await apiGet(t.server, '/auth/session').set('Cookie', cookie).expect(200)).hasAttendanceConsent).toBe(false);
       await apiPost(t.server, '/auth/consent').set('Cookie', cookie).send({ consentVersion: '2026-12-01' }).expect(204);
+      expect(bodyOf<SessionBody>(await apiGet(t.server, '/auth/session').set('Cookie', cookie).expect(200)).hasAttendanceConsent).toBe(true);
 
       const stored = await runInTenant(owner, tenant.id, (tx) => tx.user.findUniqueOrThrow({ where: { id: user.id } }));
       expect(stored.consentVersion).toBe('2026-12-01');
