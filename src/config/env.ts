@@ -27,7 +27,7 @@ export const envSchema = z
     GEO_OUTSIDE_FENCE_DEFAULT: z.preprocess(emptyToUndefined, z.enum(['BLOCK', 'FLAG', 'ALLOW']).default('FLAG')),
     GEO_ACCURACY_THRESHOLD_M: z.preprocess(
       emptyToUndefined,
-      z.coerce.number().int().min(ACCURACY_THRESHOLD_LIMITS.min).max(ACCURACY_THRESHOLD_LIMITS.max).default(100),
+      z.coerce.number().int().min(ACCURACY_THRESHOLD_LIMITS.min).max(ACCURACY_THRESHOLD_LIMITS.max).default(500),
     ),
     // S3-compatible object storage for selfies. Optional as a group: without it, selfie uploads answer 503.
     S3_ENDPOINT: z.preprocess(emptyToUndefined, z.url({ protocol: /^https?$/ }).optional()),

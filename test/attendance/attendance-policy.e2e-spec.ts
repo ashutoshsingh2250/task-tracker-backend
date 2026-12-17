@@ -20,7 +20,7 @@ interface Policy {
 
 const SPEC_DEFAULTS: Policy = {
   outsideFencePolicy: 'FLAG',
-  accuracyThresholdM: 100,
+  accuracyThresholdM: 500,
   duplicatePunchWindowSeconds: 60,
   clockSkewLimitMinutes: 5,
   impossibleTravelKmh: 250,

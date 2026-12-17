@@ -22,7 +22,7 @@ describe('parseEnv', () => {
       PORT: 4000,
       SMTP_PORT: 1025,
       GEO_OUTSIDE_FENCE_DEFAULT: 'FLAG',
-      GEO_ACCURACY_THRESHOLD_M: 100,
+      GEO_ACCURACY_THRESHOLD_M: 500,
       S3_REGION: 'us-east-1',
       OFFLINE_PUNCH_MAX_AGE_MS: 604800000,
       WEB_PUSH_VAPID_PUBLIC_KEY: undefined,
@@ -51,7 +51,7 @@ describe('parseEnv', () => {
     const env = parseEnv({ ...validEnv, GEO_OUTSIDE_FENCE_DEFAULT: 'BLOCK', GEO_ACCURACY_THRESHOLD_M: '50' });
     expect([env.GEO_OUTSIDE_FENCE_DEFAULT, env.GEO_ACCURACY_THRESHOLD_M]).toEqual(['BLOCK', 50]);
     const empty = parseEnv({ ...validEnv, GEO_OUTSIDE_FENCE_DEFAULT: '', GEO_ACCURACY_THRESHOLD_M: '' });
-    expect([empty.GEO_OUTSIDE_FENCE_DEFAULT, empty.GEO_ACCURACY_THRESHOLD_M]).toEqual(['FLAG', 100]);
+    expect([empty.GEO_OUTSIDE_FENCE_DEFAULT, empty.GEO_ACCURACY_THRESHOLD_M]).toEqual(['FLAG', 500]);
     expect(() => parseEnv({ ...validEnv, GEO_OUTSIDE_FENCE_DEFAULT: 'flag', GEO_ACCURACY_THRESHOLD_M: '1001' })).toThrow(
       new InvalidEnvError(['GEO_OUTSIDE_FENCE_DEFAULT', 'GEO_ACCURACY_THRESHOLD_M']),
     );
