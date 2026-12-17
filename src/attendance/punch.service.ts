@@ -172,7 +172,7 @@ export class PunchService {
         lastCounted,
         openSessionClosesAt,
         lastPlaced: lastCounted ? placed(lastCounted) : null,
-        recentPositions: recent.map(devicePosition),
+        recentPositions: recent.map(placed),
         fences: fences.map((fence) => ({ id: fence.id, lat: Number(fence.centerLat), lng: Number(fence.centerLng), radiusM: fence.radiusM })),
         // A queued punch is scored without a clock-skew flag: its clientTime is the capture time, not the send time.
         skipClockSkew: input.offlineSync,

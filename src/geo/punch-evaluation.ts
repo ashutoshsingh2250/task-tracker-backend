@@ -64,6 +64,8 @@ export type RefusalCode = 'already-checked-in' | 'not-checked-in' | 'selfie-requ
 
 /** How many identical positions in a row (this punch included) count as static. */
 export const STATIC_LOCATION_COUNT = 5;
+/** Coarse network-based positions are commonly repeated and cannot support static-location detection. */
+export const STATIC_LOCATION_MAX_ACCURACY_M = 100;
 
 const pass = (step: StepName, reason: string): StepResult => ({ step, outcome: 'pass', flag: null, reason });
 const flagged = (step: StepName, flag: PunchFlagValue, reason: string): StepResult => ({ step, outcome: 'flag', flag, reason });
@@ -245,16 +247,22 @@ export function impossibleTravelStep(previous: PlacedPunch | null, current: Plac
 // ---------------------------------------------------------------- 10. static location
 
 /**
- * Flags the punch when it and the user's previous four punches (newest first) have identical coordinates
- * to 6 decimal places, which real GPS fixes almost never do.
+ * Flags the punch when it and the user's previous four precise punches (newest first) have identical
+ * coordinates to 6 decimal places. Coarse fixes are excluded because network estimates often repeat.
  */
-export function staticLocationStep(previous: readonly GeoPoint[], current: GeoPoint): StepResult {
+export function staticLocationStep(previous: readonly PlacedPunch[], current: PlacedPunch): StepResult {
+  if ((current.accuracyM ?? Number.POSITIVE_INFINITY) > STATIC_LOCATION_MAX_ACCURACY_M) {
+    return pass('static-location', 'The current position is too imprecise to compare.');
+  }
   const needed = STATIC_LOCATION_COUNT - 1;
   if (previous.length < needed) {
     return pass('static-location', `Fewer than ${STATIC_LOCATION_COUNT} punches to compare.`);
   }
   const here = microDegrees(current);
   const same = previous.slice(0, needed).every((point) => {
+    if ((point.accuracyM ?? Number.POSITIVE_INFINITY) > STATIC_LOCATION_MAX_ACCURACY_M) {
+      return false;
+    }
     const there = microDegrees(point);
     return there.lat === here.lat && there.lng === here.lng;
   });
@@ -281,7 +289,7 @@ export interface PunchEvaluationInput {
   /** The user's last counted (not rejected) device punch, for travel speed. */
   lastPlaced: PlacedPunch | null;
   /** Positions of the user's most recent punches, newest first. */
-  recentPositions: readonly GeoPoint[];
+  recentPositions: readonly PlacedPunch[];
   fences: readonly Fence[];
   /**
    * When true, the device clock is not compared with the server's: the clientTime is a capture time that may
@@ -344,7 +352,7 @@ export function evaluatePunch(input: PunchEvaluationInput): PunchDecision {
       ? pass('clock-skew', 'Offline-synced punch: the queue delay is not a device clock error.')
       : clockSkewStep(input.clientTime, input.serverTime, policy.clockSkewLimitMinutes),
     impossibleTravelStep(input.lastPlaced, current, policy.impossibleTravelKmh),
-    staticLocationStep(input.recentPositions, input.position),
+    staticLocationStep(input.recentPositions, current),
   );
   return {
     kind: 'save',

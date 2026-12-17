@@ -21,6 +21,7 @@ import {
 const CENTER = { lat: 18.5204, lng: 73.8567 };
 const T0 = new Date('2026-12-05T03:30:00.000Z');
 const at = (seconds: number) => new Date(T0.getTime() + seconds * 1000);
+const placed = (point: { lat: number; lng: number }, accuracyM = 10) => ({ ...point, accuracyM, serverTime: T0 });
 
 /** A point `metres` due north of CENTER, along a meridian, where the haversine distance is exact. */
 const north = (metres: number) => ({ lat: CENTER.lat + (metres / EARTH_RADIUS_M) * (180 / Math.PI), lng: CENTER.lng });
@@ -192,24 +193,29 @@ describe('impossibleTravelStep', () => {
 
 describe('staticLocationStep', () => {
   it('flags the fifth identical position in a row', () => {
-    expect(staticLocationStep([CENTER, CENTER, CENTER, CENTER], CENTER)).toMatchObject({ outcome: 'flag', flag: 'STATIC_LOCATION' });
+    expect(staticLocationStep([CENTER, CENTER, CENTER, CENTER].map((point) => placed(point)), placed(CENTER))).toMatchObject({ outcome: 'flag', flag: 'STATIC_LOCATION' });
   });
 
   it('passes with four in a row, or one differing in the 6th decimal place', () => {
-    expect(staticLocationStep([CENTER, CENTER, CENTER], CENTER).outcome).toBe('pass');
+    expect(staticLocationStep([CENTER, CENTER, CENTER].map((point) => placed(point)), placed(CENTER)).outcome).toBe('pass');
     const moved = { lat: CENTER.lat + 0.000001, lng: CENTER.lng };
-    expect(staticLocationStep([CENTER, CENTER, moved, CENTER], CENTER).outcome).toBe('pass');
+    expect(staticLocationStep([CENTER, CENTER, moved, CENTER].map((point) => placed(point)), placed(CENTER)).outcome).toBe('pass');
   });
 
   it('compares at the stored precision, so a difference in the 7th decimal place counts as identical', () => {
     const noise = { lat: CENTER.lat + 0.0000001, lng: CENTER.lng };
-    expect(staticLocationStep([noise, CENTER, CENTER, CENTER], CENTER).outcome).toBe('flag');
+    expect(staticLocationStep([noise, CENTER, CENTER, CENTER].map((point) => placed(point)), placed(CENTER)).outcome).toBe('flag');
+  });
+
+  it('does not flag repeated coarse network estimates as static location', () => {
+    const coarse = [CENTER, CENTER, CENTER, CENTER].map((point) => placed(point, 500));
+    expect(staticLocationStep(coarse, placed(CENTER, 500))).toMatchObject({ outcome: 'pass' });
   });
 
   it('looks only at the four most recent', () => {
     const elsewhere = north(500);
-    expect(staticLocationStep([CENTER, CENTER, CENTER, CENTER, elsewhere], CENTER).outcome).toBe('flag');
-    expect(staticLocationStep([elsewhere, CENTER, CENTER, CENTER], CENTER).outcome).toBe('pass');
+    expect(staticLocationStep([CENTER, CENTER, CENTER, CENTER, elsewhere].map((point) => placed(point)), placed(CENTER)).outcome).toBe('flag');
+    expect(staticLocationStep([elsewhere, CENTER, CENTER, CENTER].map((point) => placed(point)), placed(CENTER)).outcome).toBe('pass');
   });
 });
 

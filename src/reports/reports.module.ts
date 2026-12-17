@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import { AttendanceModule } from '../attendance/attendance.module.js';
 import { AttendancePolicyService } from '../attendance/attendance-policy.service.js';
+import { AttendanceDayService } from '../attendance/attendance-day.service.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { Clock, SystemClock } from '../common/clock.js';
 import { ENV, SECRETS } from '../config/config.module.js';
@@ -38,9 +39,9 @@ import { ReportsService } from './reports.service.js';
     { provide: REPORT_STORAGE, inject: [ENV, SECRETS], useFactory: (env: Env, secrets: Secrets) => createExportStorage(env, secrets) },
     {
       provide: ReportsService,
-      inject: [PrismaService, ReportsRepository, ReportsQueries, ScopeService, Clock, REPORT_STORAGE, getQueueToken(REPORT_EXPORTS_QUEUE), AttendancePolicyService],
-      useFactory: (prisma: PrismaService, repo: ReportsRepository, queries: ReportsQueries, scope: ScopeService, clock: Clock, storage: ExportStorage, queue: Queue<ExportJob>, policies: AttendancePolicyService) =>
-        new ReportsService(prisma, repo, queries, scope, clock, storage, queue, policies),
+      inject: [PrismaService, ReportsRepository, ReportsQueries, ScopeService, Clock, REPORT_STORAGE, getQueueToken(REPORT_EXPORTS_QUEUE), AttendancePolicyService, AttendanceDayService],
+      useFactory: (prisma: PrismaService, repo: ReportsRepository, queries: ReportsQueries, scope: ScopeService, clock: Clock, storage: ExportStorage, queue: Queue<ExportJob>, policies: AttendancePolicyService, attendanceDays: AttendanceDayService) =>
+        new ReportsService(prisma, repo, queries, scope, clock, storage, queue, policies, attendanceDays),
     },
     ReportsWorkerService,
   ],

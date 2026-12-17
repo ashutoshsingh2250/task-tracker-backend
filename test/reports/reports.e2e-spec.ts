@@ -140,19 +140,44 @@ describe('Reports, Today, exports, and schedules', { timeout: 90_000 }, () => {
         await tx.attendanceDay.create({ data: { tenantId: tenant.id, userId, workDate, status, workedMinutes: 120, computedAt: t.clock.now(), firstIn: t.clock.now() } });
       }
     });
+    const firstIn = new Date(t.clock.now().getTime() - 60 * 60_000);
+    const addPunch = (type: 'IN' | 'OUT', serverTime: Date) => runInTenant(owner, tenant.id, (tx) => tx.punch.create({
+      data: {
+        tenantId: tenant.id,
+        userId: manager.id,
+        type,
+        serverTime,
+        occurredAt: serverTime,
+        clientTime: serverTime,
+        lat: 18.5204,
+        lng: 73.8567,
+        accuracyM: 10,
+        withinGeofence: true,
+        status: 'ACCEPTED',
+        source: 'WEB',
+        idempotencyKey: `${type}-${serverTime.getTime()}`,
+        workDate,
+      },
+    }));
+    await addPunch('IN', firstIn);
     await task({ title: 'Scoped due task', assigneeId: direct.id, dueAt: new Date(t.clock.now().getTime() - 60_000) });
     await task({ title: 'Out of scope due task', assigneeId: unrelated.id, dueAt: new Date(t.clock.now().getTime() - 60_000) });
 
     const response = await apiGet(t.server, `${BASE}/today`).set('Cookie', manager.cookie).expect(200);
     expect(response.headers['cache-control']).toBe('no-store');
     const todayView = bodyOf<{ punchState: { status: string } | null; dueTasks: { title: string }[] }>(response);
-    expect(todayView.punchState).toMatchObject({ status: 'PRESENT' });
+    expect(todayView.punchState).toMatchObject({ status: 'INCOMPLETE', firstIn: firstIn.toISOString(), lastOut: null });
     expect(todayView.dueTasks.map((item) => item.title)).toContain('Scoped due task');
     expect(todayView.dueTasks.map((item) => item.title)).not.toContain('Out of scope due task');
     const serialized = JSON.stringify(response.body);
     for (const key of ['lat', 'lng', 'accuracyM', 'selfieKey', 'deviceId', 'ip', 'userAgent']) {
       expect(serialized).not.toContain(`"${key}"`);
     }
+
+    const checkOut = new Date(t.clock.now().getTime());
+    await addPunch('OUT', checkOut);
+    const refreshed = bodyOf<{ punchState: { status: string; firstIn: string | null; lastOut: string | null } }>(await apiGet(t.server, `${BASE}/today`).set('Cookie', manager.cookie).expect(200));
+    expect(refreshed.punchState).toMatchObject({ status: 'PRESENT', firstIn: firstIn.toISOString(), lastOut: checkOut.toISOString() });
   });
 
   it('persists export scope, processes a CSV job, signs the result, and hides it from other users', async () => {

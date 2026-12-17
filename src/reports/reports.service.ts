@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { writeAudit } from '../audit/audit.repository.js';
 import { type AuthContext, type RequestMeta } from '../auth/auth-context.js';
 import { AttendancePolicyService } from '../attendance/attendance-policy.service.js';
+import { AttendanceDayService } from '../attendance/attendance-day.service.js';
 import { Clock } from '../common/clock.js';
 import { RequestValidationError } from '../common/problems.js';
 import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
@@ -16,7 +17,6 @@ import { ReportsRepository } from './reports.repository.js';
 import { UnknownReportTypeError } from './reports.errors.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { localDate, zonedInstant } from '../common/timezone.js';
-import { toDateColumn } from '../attendance/attendance-rules.js';
 import { REPORT_EXPORTS_QUEUE, type ExportJob } from './reports.processor.js';
 import { getQueueToken } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
@@ -39,6 +39,7 @@ export class ReportsService {
     @Inject(REPORT_STORAGE) private readonly storage: ExportStorage,
     @Inject(getQueueToken(REPORT_EXPORTS_QUEUE)) private readonly exports: Queue<ExportJob>,
     private readonly policies: AttendancePolicyService,
+    private readonly attendanceDays: AttendanceDayService,
   ) {}
 
   /** The catalog of reports a caller can read or export. */
@@ -216,22 +217,27 @@ export class ReportsService {
   async today(ctx: AuthContext, access: Access): Promise<TodayView> {
     return this.prisma.withTenant(ctx.tenantId, async (tx) => {
       const userWhere = await this.scope.userWhere(tx, access, 'attendance:read');
-      const timezone = await this.tenantTimezone(tx, ctx.tenantId);
       const now = this.clock.now();
-      const today = localDate(now, timezone);
-      const dayRows = await tx.attendanceDay.findMany({ where: { user: { OR: [userWhere, { id: ctx.userId }] }, workDate: toDateColumn(today) } });
-      const flagged = await tx.punch.count({ where: { status: 'FLAGGED', source: { not: 'REGULARIZATION' }, reviews: { none: {} }, userId: { not: ctx.userId }, user: userWhere } });
-      const taskRows = await tx.task.findMany({ where: { deletedAt: null, assignee: userWhere, status: { category: { not: 'DONE' } }, dueAt: { gte: zonedInstant(today, 0, timezone), lt: now } }, select: { id: true, title: true, dueAt: true, priority: true } });
-      const balanceRows = await tx.leaveBalance.findMany({ where: { user: userWhere, year: Number(today.slice(0, 4)) }, select: { balanceDays: true, usedDays: true, leaveType: { select: { name: true } } } });
+      const tenantTimezone = await this.tenantTimezone(tx, ctx.tenantId);
+      const today = localDate(now, tenantTimezone);
       const actor = await tx.user.findUniqueOrThrow({ where: { id: ctx.userId }, select: { site: true } });
+      const timezone = actor.site && !actor.site.deletedAt ? actor.site.timezone : tenantTimezone;
+      const myDay = await this.attendanceDays.evaluate(tx, ctx.tenantId, ctx.userId, localDate(now, timezone));
+      const flagged = await tx.punch.count({ where: { status: 'FLAGGED', source: { not: 'REGULARIZATION' }, reviews: { none: {} }, userId: { not: ctx.userId }, user: userWhere } });
+      const taskRows = await tx.task.findMany({ where: { deletedAt: null, assignee: userWhere, status: { category: { not: 'DONE' } }, dueAt: { gte: zonedInstant(today, 0, tenantTimezone), lt: now } }, select: { id: true, title: true, dueAt: true, priority: true } });
+      const balanceRows = await tx.leaveBalance.findMany({ where: { user: userWhere, year: Number(today.slice(0, 4)) }, select: { balanceDays: true, usedDays: true, leaveType: { select: { name: true } } } });
       const policy = actor.site && !actor.site.deletedAt
         ? await this.policies.effectivePolicyForSite(tx, ctx.tenantId, actor.site)
         : await this.policies.effectivePolicyForTenant(tx, ctx.tenantId);
-      const myDay = dayRows.find((d) => d.userId === ctx.userId) ?? null;
+      const storedDay = myDay.punchCount > 0
+        ? myDay.result
+        : myDay.stored
+          ? { status: myDay.stored.status, workedMinutes: myDay.stored.workedMinutes, firstIn: myDay.stored.firstIn, lastOut: myDay.stored.lastOut }
+          : null;
       return {
         asOf: now.toISOString(),
         date: today,
-        punchState: myDay ? { status: myDay.status, workedMinutes: myDay.workedMinutes, firstIn: myDay.firstIn?.toISOString() ?? null, lastOut: myDay.lastOut?.toISOString() ?? null } : null,
+        punchState: storedDay ? { status: storedDay.status, workedMinutes: storedDay.workedMinutes, firstIn: storedDay.firstIn?.toISOString() ?? null, lastOut: storedDay.lastOut?.toISOString() ?? null } : null,
         accuracyThresholdM: policy.accuracyThresholdM,
         flaggedCount: flagged,
         dueTasks: taskRows.slice(0, 10).map((t) => ({ id: t.id, title: t.title, dueAt: t.dueAt!.toISOString(), priority: t.priority })),
