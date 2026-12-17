@@ -642,7 +642,7 @@ describe('Attendance views and flagged-punch review', { timeout: 60_000 }, () =>
       await punchAt(person.id, 'IN', daysAgo(2), at(daysAgo(2), 9 * 60));
       await punchAt(person.id, 'OUT', daysAgo(2), at(daysAgo(2), 18 * 60));
       await punchAt(person.id, 'IN', daysAgo(1), at(daysAgo(1), 9 * 60));
-      const out = await punchAt(person.id, 'OUT', daysAgo(1), at(daysAgo(1), 18 * 60), { flags: ['LOW_ACCURACY'] });
+      const out = await punchAt(person.id, 'OUT', daysAgo(1), at(daysAgo(1), 18 * 60), { flags: ['OUTSIDE_GEOFENCE'] });
       await review(admin, out).expect(200);
 
       const checkIn = await punchVia(person.cookie, 'IN');
