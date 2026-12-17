@@ -48,6 +48,7 @@ export class AccessService {
       return {
         userId: user.id,
         tenantId: ctx.tenantId,
+        tenantName: user.tenant.name,
         name: user.name,
         email: user.email,
         mfaEnabled: user.mfaEnabledAt !== null,

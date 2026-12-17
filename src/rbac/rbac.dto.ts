@@ -162,6 +162,9 @@ export class MeResponse {
   @ApiProperty({ format: 'uuid' })
   tenantId: string;
 
+  @ApiProperty({ description: 'Display name of the authenticated user’s tenant.' })
+  tenantName: string;
+
   @ApiProperty()
   name: string;
 

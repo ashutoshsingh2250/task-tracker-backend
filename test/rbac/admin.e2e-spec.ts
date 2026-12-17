@@ -483,10 +483,11 @@ describe('GET /auth/me', () => {
     const actor = await seedSignedInUser(owner, t.server, tenant, 'MANAGER', 'TEAM', org.teamA.id);
     await assignRole(owner, tenant.id, actor.user.id, 'EMPLOYEE', 'SELF');
 
-    const me = bodyOf<{ userId: string; permissions: string[]; grants: { systemKey: string; scope: string; scopeId: string | null }[] }>(
+    const me = bodyOf<{ userId: string; tenantName: string; permissions: string[]; grants: { systemKey: string; scope: string; scopeId: string | null }[] }>(
       await apiGet(t.server, '/auth/me').set('Cookie', actor.cookie).expect(200),
     );
     expect(me.userId).toBe(actor.user.id);
+    expect(me.tenantName).toBe(tenant.name);
     expect(me.permissions).toEqual(
       ['attendance:approve', 'attendance:read', 'attendance:write', 'leave:approve', 'leave:read', 'org:read', 'reports:read', 'tasks:assign', 'tasks:read', 'tasks:write', 'timesheets:approve', 'timesheets:read', 'users:read'],
     );
