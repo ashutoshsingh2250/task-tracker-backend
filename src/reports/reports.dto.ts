@@ -184,6 +184,14 @@ export class TodayLeave {
   remaining: number;
 }
 
+export class TodayPunchSession {
+  @ApiProperty({ description: 'True while the latest counted device punch is an IN and its work date is still open.' })
+  open: boolean;
+
+  @ApiProperty({ nullable: true, type: String, format: 'date-time', description: 'The latest counted check-in when the session is open.' })
+  startedAt: string | null;
+}
+
 /** The role-based Today screen (PROJECT_SPEC.md Section 8.8). */
 export class TodayResponse {
   @ApiProperty()
@@ -197,6 +205,9 @@ export class TodayResponse {
 
   @ApiProperty({ nullable: true, type: TodayPunchState })
   punchState: TodayPunchState | null;
+
+  @ApiProperty({ type: () => TodayPunchSession, description: 'The authoritative current punch session, independent of the day summary.' })
+  punchSession: TodayPunchSession;
 
   @ApiProperty()
   flaggedCount: number;

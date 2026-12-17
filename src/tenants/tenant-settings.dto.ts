@@ -37,13 +37,13 @@ export class UpdateTenantSettingsDto {
   @IsIn(['en', 'hi'])
   locale?: string;
 
-  @ApiPropertyOptional({ nullable: true, example: '#2F6B55' })
+  @ApiPropertyOptional({ nullable: true, type: String, example: '#2F6B55' })
   @IsOptional()
   @IsString()
   @Matches(/^#[0-9a-fA-F]{6}$/)
   accent?: string | null;
 
-  @ApiPropertyOptional({ nullable: true, description: 'A logo key returned by POST /admin/tenant-settings/logo-upload.' })
+  @ApiPropertyOptional({ nullable: true, type: String, description: 'A logo key returned by POST /admin/tenant-settings/logo-upload.' })
   @IsOptional()
   @IsString()
   @MaxLength(300)

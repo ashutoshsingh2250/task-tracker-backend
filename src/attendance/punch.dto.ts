@@ -190,12 +190,23 @@ export class AttendanceDayResponse {
   shift: ShiftTimingResponse | null;
 }
 
+export class PunchSessionResponse {
+  @ApiProperty({ description: 'True while the latest counted device punch is an IN and its work date is still open.' })
+  open: boolean;
+
+  @ApiProperty({ nullable: true, type: String, format: 'date-time', description: 'The latest counted check-in when the session is open.' })
+  startedAt: string | null;
+}
+
 export class PunchResultResponse {
   @ApiProperty({ type: PunchRecordResponse })
   punch: PunchRecordResponse;
 
   @ApiProperty({ type: AttendanceDayResponse, description: 'The day as computed now. The worker stores it.' })
   day: AttendanceDayResponse;
+
+  @ApiProperty({ type: () => PunchSessionResponse, description: 'The authoritative session state after this punch request.' })
+  punchSession: PunchSessionResponse;
 
   @ApiProperty({ description: 'True when an earlier punch was returned (same idempotency key, or a repeat within the duplicate window).' })
   replayed: boolean;

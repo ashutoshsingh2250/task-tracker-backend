@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { AuthContext, RequestMeta } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
 import { addDays, localDate } from '../common/timezone.js';
-import { evaluatePunch, type PunchDecision, type RefusalCode } from '../geo/punch-evaluation.js';
+import { evaluatePunch, hasOpenSession, type PunchDecision, type RefusalCode } from '../geo/punch-evaluation.js';
 import { invalidField } from '../org/org-common.js';
 import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
 import type { Access } from '../rbac/access.js';
@@ -84,6 +84,7 @@ export interface DayView {
 export interface PunchResult {
   punch: PunchView;
   day: DayView;
+  punchSession: { open: boolean; startedAt: string | null };
   replayed: boolean;
 }
 
@@ -184,7 +185,8 @@ export class PunchService {
       }
       if (decision.kind === 'replay') {
         const punch = (await this.repo.findPunch(tx, decision.punchId))!;
-        return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), replayed: true, jobs: [] as import('../notifications/notification-delivery.js').DeliveryJob[] };
+        const open = hasOpenSession(lastCounted, serverTime, openSessionClosesAt);
+        return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), punchSession: { open, startedAt: open ? lastCounted!.serverTime.toISOString() : null }, replayed: true, jobs: [] as import('../notifications/notification-delivery.js').DeliveryJob[] };
       }
 
       if (input.selfieKey && (await this.repo.selfieUsed(tx, input.selfieKey))) {
@@ -238,7 +240,9 @@ export class PunchService {
         const recipients = await tx.user.findMany({ where: { AND: [approvers, { id: { not: ctx.userId } }, { status: 'ACTIVE' }] }, select: { id: true, email: true, locale: true, notificationPrefs: true } });
         jobs = await this.notifications.create(tx, { tenantId: ctx.tenantId, recipients: recipients.map((recipient) => ({ userId: recipient.id, email: recipient.email, locale: recipient.locale, notificationPrefs: recipient.notificationPrefs })), type: 'attendance_flagged', payload: { punchId: punch.id, workDate }, dedupeKey: `attendance:punch:${punch.id}:flagged` });
       }
-      return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), replayed: false, jobs };
+      const currentSession = await this.days.sessionState(tx, ctx.tenantId, ctx.userId, timezone);
+      const open = hasOpenSession(currentSession.last, serverTime, currentSession.closesAt);
+      return { punch, day: await this.dayFor(tx, ctx.tenantId, ctx.userId, punch), punchSession: { open, startedAt: open ? currentSession.last!.serverTime.toISOString() : null }, replayed: false, jobs };
     });
 
     await this.notifications.dispatchAfterCommit(ctx.tenantId, outcome.jobs);
@@ -249,7 +253,7 @@ export class PunchService {
         this.logger.warn(`Could not queue the attendance recompute for punch ${outcome.punch.id}: ${(error as Error).message}`);
       });
     }
-    return { punch: punchView(outcome.punch), day: dayView(outcome.day), replayed: outcome.replayed };
+    return { punch: punchView(outcome.punch), day: dayView(outcome.day), punchSession: outcome.punchSession, replayed: outcome.replayed };
   }
 
   /** The selfie must be the caller's own upload, already in storage, a JPEG, and within the size limit. */

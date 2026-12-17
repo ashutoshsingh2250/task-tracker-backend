@@ -244,6 +244,7 @@ export class ReportsService {
         asOf: now.toISOString(),
         date: today,
         punchState: storedDay ? { status: storedDay.status, workedMinutes: storedDay.workedMinutes, firstIn: storedDay.firstIn?.toISOString() ?? null, lastOut: storedDay.lastOut?.toISOString() ?? null } : null,
+        punchSession: { open: openSession, startedAt: openSession ? session.last!.serverTime.toISOString() : null },
         accuracyThresholdM: policy.accuracyThresholdM,
         flaggedCount: flagged,
         dueTasks: taskRows.slice(0, 10).map((t) => ({ id: t.id, title: t.title, dueAt: t.dueAt!.toISOString(), priority: t.priority })),
@@ -259,6 +260,7 @@ export interface TodayView {
   asOf: string;
   date: string;
   punchState: { status: string; workedMinutes: number; firstIn: string | null; lastOut: string | null } | null;
+  punchSession: { open: boolean; startedAt: string | null };
   flaggedCount: number;
   dueTasks: { id: string; title: string; dueAt: string; priority: string }[];
   leave: { type: string; balance: number; used: number; remaining: number }[];

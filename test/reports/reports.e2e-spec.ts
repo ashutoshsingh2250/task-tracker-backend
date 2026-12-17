@@ -165,8 +165,9 @@ describe('Reports, Today, exports, and schedules', { timeout: 90_000 }, () => {
 
     const response = await apiGet(t.server, `${BASE}/today`).set('Cookie', manager.cookie).expect(200);
     expect(response.headers['cache-control']).toBe('no-store');
-    const todayView = bodyOf<{ punchState: { status: string } | null; dueTasks: { title: string }[] }>(response);
+    const todayView = bodyOf<{ punchState: { status: string } | null; punchSession: { open: boolean; startedAt: string | null }; dueTasks: { title: string }[] }>(response);
     expect(todayView.punchState).toMatchObject({ status: 'INCOMPLETE', firstIn: firstIn.toISOString(), lastOut: null });
+    expect(todayView.punchSession).toEqual({ open: true, startedAt: firstIn.toISOString() });
     expect(todayView.dueTasks.map((item) => item.title)).toContain('Scoped due task');
     expect(todayView.dueTasks.map((item) => item.title)).not.toContain('Out of scope due task');
     const serialized = JSON.stringify(response.body);
@@ -176,8 +177,15 @@ describe('Reports, Today, exports, and schedules', { timeout: 90_000 }, () => {
 
     const checkOut = new Date(t.clock.now().getTime());
     await addPunch('OUT', checkOut);
-    const refreshed = bodyOf<{ punchState: { status: string; firstIn: string | null; lastOut: string | null } }>(await apiGet(t.server, `${BASE}/today`).set('Cookie', manager.cookie).expect(200));
+    const refreshed = bodyOf<{ punchState: { status: string; firstIn: string | null; lastOut: string | null }; punchSession: { open: boolean; startedAt: string | null } }>(await apiGet(t.server, `${BASE}/today`).set('Cookie', manager.cookie).expect(200));
     expect(refreshed.punchState).toMatchObject({ status: 'PRESENT', firstIn: firstIn.toISOString(), lastOut: checkOut.toISOString() });
+    expect(refreshed.punchSession).toEqual({ open: false, startedAt: null });
+
+    const nextCheckIn = new Date(t.clock.now().getTime() + 60_000);
+    await addPunch('IN', nextCheckIn);
+    const workingAgain = bodyOf<{ punchState: { firstIn: string | null; lastOut: string | null }; punchSession: { open: boolean; startedAt: string | null } }>(await apiGet(t.server, `${BASE}/today`).set('Cookie', manager.cookie).expect(200));
+    expect(workingAgain.punchState).toMatchObject({ firstIn: firstIn.toISOString(), lastOut: checkOut.toISOString() });
+    expect(workingAgain.punchSession).toEqual({ open: true, startedAt: nextCheckIn.toISOString() });
   });
 
   it('persists export scope, processes a CSV job, signs the result, and hides it from other users', async () => {

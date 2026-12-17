@@ -36,6 +36,7 @@ interface PunchBody {
     overtimeMinutes: number;
     shift: { shiftId: string; startTime: string; endTime: string; breakMinutes: number } | null;
   };
+  punchSession: { open: boolean; startedAt: string | null };
   replayed: boolean;
 }
 
@@ -138,11 +139,13 @@ describe('Punch', () => {
       expect(checkIn.punch.serverTime).toBe(t.clock.now().toISOString());
       expect(checkIn.day).toMatchObject({ workDate: today, status: 'INCOMPLETE', firstIn: checkIn.punch.serverTime, lastOut: null });
       expect(checkIn.day.shift).toMatchObject({ shiftId: shift, startTime: '09:00', endTime: '18:00', breakMinutes: 60 });
+      expect(checkIn.punchSession).toEqual({ open: true, startedAt: checkIn.punch.serverTime });
 
       t.clock.advance(9 * 60 * MINUTE);
       const checkOut = bodyOf<PunchBody>(await punch(cookie, { type: 'OUT' }).expect(201));
       expect(checkOut.punch).toMatchObject({ type: 'OUT', status: 'ACCEPTED', workDate: checkIn.punch.workDate });
       expect(checkOut.day).toMatchObject({ status: 'PRESENT', workedMinutes: 480, overtimeMinutes: 0, lastOut: checkOut.punch.serverTime });
+      expect(checkOut.punchSession).toEqual({ open: false, startedAt: null });
 
       expect(t.recompute.jobs.filter((job) => job.userId === user.id)).toEqual([
         { tenantId: tenant.id, userId: user.id, workDate: checkIn.punch.workDate },
