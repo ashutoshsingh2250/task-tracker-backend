@@ -157,7 +157,7 @@ describe('Punch', () => {
 
     it('writes the audit entry in the same transaction, without coordinates', async () => {
       const { user, cookie } = await employee();
-      const created = bodyOf<PunchBody>(await punch(cookie, { ...OUTSIDE, accuracyM: 150 }).expect(201));
+      const created = bodyOf<PunchBody>(await punch(cookie, { ...OUTSIDE, accuracyM: 600 }).expect(201));
       const audits = await auditActions(owner, tenant.id, created.punch.id);
       expect(audits).toHaveLength(1);
       expect(audits[0]).toMatchObject({
@@ -188,7 +188,7 @@ describe('Punch', () => {
     const manager = await seedSignedInUser(owner, t.server, tenant, 'MANAGER', 'REPORTS');
     await placeUser(owner, tenant.id, person.user.id, { siteId: site, managerId: manager.user.id });
     const otherManager = await seedSignedInUser(owner, t.server, tenant, 'MANAGER', 'REPORTS');
-    const flagged = bodyOf<PunchBody>(await punch(person.cookie, { ...OUTSIDE, accuracyM: 150 }).expect(201));
+    const flagged = bodyOf<PunchBody>(await punch(person.cookie, { ...OUTSIDE, accuracyM: 600 }).expect(201));
     const rows = await runInTenant(owner, tenant.id, (tx) => tx.notification.findMany({ where: { type: 'attendance_flagged', payload: { path: ['punchId'], equals: flagged.punch.id } } }));
     expect(rows.map((row) => [row.userId, row.channel])).toEqual(expect.arrayContaining([[manager.user.id, 'EMAIL'], [manager.user.id, 'IN_APP']]));
     expect(rows.some((row) => row.userId === otherManager.user.id)).toBe(false);
