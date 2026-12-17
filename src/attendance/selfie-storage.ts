@@ -66,7 +66,9 @@ export class S3SelfieStorage extends SelfieStorage {
     credentials: { accessKeyId: string; secretAccessKey: string },
   ) {
     super();
-    const options = { region, credentials, forcePathStyle: true };
+    // Do not sign the SDK's default CRC32 for an empty body into browser PUT URLs.
+    // The caller supplies the JPEG later, so that empty-body checksum makes S3 reject it with BadDigest.
+    const options = { region, credentials, forcePathStyle: true, requestChecksumCalculation: 'WHEN_REQUIRED' as const };
     this.client = new S3Client({ ...options, endpoint });
     this.signer = new S3Client({ ...options, endpoint: publicEndpoint });
   }

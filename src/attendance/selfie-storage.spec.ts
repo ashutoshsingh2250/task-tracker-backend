@@ -59,6 +59,8 @@ describe('createSelfieStorage', () => {
     expect(url.searchParams.get('X-Amz-Expires')).toBe('300');
     expect(url.searchParams.get('X-Amz-SignedHeaders')).toContain('host');
     expect(url.searchParams.get('X-Amz-Credential')).toMatch(/^example-access\/\d{8}\/us-east-1\/s3\/aws4_request$/);
+    expect(url.searchParams.has('x-amz-checksum-crc32')).toBe(false);
+    expect(url.searchParams.has('x-amz-sdk-checksum-algorithm')).toBe(false);
     expect(url.toString()).not.toContain('example-secret');
   });
 });
