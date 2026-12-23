@@ -122,3 +122,14 @@ export class WatcherCannotSeeTaskError extends DomainError {
     });
   }
 }
+
+export class TaskRetryConflictError extends DomainError {
+  constructor() {
+    super({
+      status: 409,
+      code: 'task-retry-conflict',
+      title: 'This key belongs to another task change',
+      detail: 'Use a new idempotency key for each new change.',
+    });
+  }
+}

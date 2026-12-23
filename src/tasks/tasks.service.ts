@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { isUUID } from 'class-validator';
 import { Injectable, Logger } from '@nestjs/common';
 import type { AuthContext, RequestMeta } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
@@ -155,7 +156,7 @@ export class TasksService {
    * the new assignee (yourself at any scope), and either being an editor or tasks:assign covering the current
    * owner. A status change puts the task at the end of the new column.
    */
-  async update(ctx: AuthContext, access: Access, taskId: string, input: UpdateTaskInput, meta: RequestMeta): Promise<TaskChangeView> {
+  async update(ctx: AuthContext, access: Access, taskId: string, input: UpdateTaskInput, meta: RequestMeta, key?: string): Promise<TaskChangeView> {
     requireSomeField(input, [...EDIT_FIELDS, 'assigneeId']);
     const title = input.title === undefined ? undefined : checked('title', checkTitle(input.title));
     const description = input.description === undefined ? undefined : checked('description', checkDescription(input.description));
@@ -165,6 +166,10 @@ export class TasksService {
         await this.repo.lockColumn(tx, input.statusId);
       }
       const task = await this.tasks.visible(tx, access, taskId, true);
+      const receipt = retryReceipt(key, input);
+      if (receipt && await this.repo.hasReceipt(tx, ctx.userId, task.id, 'task.updated', receipt)) {
+        return { view: await this.changeView(tx, ctx.userId, task, [], now), jobs: [] };
+      }
       assertVersion(task, input.version);
       if (task.deletedAt !== null) {
         throw new TaskArchivedError();
@@ -210,6 +215,7 @@ export class TasksService {
       }
       const changes = fieldChanges(before, after);
       if (changes.length === 0) {
+        if (receipt) await auditTask(tx, { tenantId: ctx.tenantId, actorId: ctx.userId, action: 'task.updated', taskId: task.id, before, after, changes, meta, extra: receipt });
         return { view: await this.changeView(tx, ctx.userId, task, [], now), jobs: [] as import('../notifications/notification-delivery.js').DeliveryJob[] };
       }
       const updated = await this.apply(tx, task, changeData(changes, after));
@@ -217,7 +223,7 @@ export class TasksService {
         await this.repo.addWatcher(tx, { tenantId: ctx.tenantId, taskId: task.id, userId: updated.assigneeId, createdAt: now });
       }
       await this.record(tx, ctx, task.id, updateActivities(changes), now);
-      await auditTask(tx, { tenantId: ctx.tenantId, actorId: ctx.userId, action: 'task.updated', taskId: task.id, before, after: taskFields(updated), changes, meta });
+      await auditTask(tx, { tenantId: ctx.tenantId, actorId: ctx.userId, action: 'task.updated', taskId: task.id, before, after: taskFields(updated), changes, meta, extra: receipt });
       const jobs: import('../notifications/notification-delivery.js').DeliveryJob[] = [];
       if (updated.assigneeId !== null && updated.assigneeId !== task.assigneeId && updated.assigneeId !== ctx.userId) {
         jobs.push(...(await this.createTaskNotifications(tx, ctx.tenantId, [updated.assigneeId], 'task_assigned', `task:${task.id}:assigned:${updated.assigneeId}`, { taskId: task.id })));
@@ -237,7 +243,7 @@ export class TasksService {
    * halfway between the neighbours; when they are too close, the column is renumbered first in the same
    * transaction (docs/DECISIONS.md, "Kanban ordering").
    */
-  async move(ctx: AuthContext, access: Access, taskId: string, input: MoveTaskInput, meta: RequestMeta): Promise<TaskChangeView> {
+  async move(ctx: AuthContext, access: Access, taskId: string, input: MoveTaskInput, meta: RequestMeta, moveKey?: string): Promise<TaskChangeView> {
     const afterTaskId = input.afterTaskId ?? null;
     if (afterTaskId === taskId) {
       throw invalidField('afterTaskId', 'Choose another task to place it after.');
@@ -245,6 +251,13 @@ export class TasksService {
     const result = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
       const now = this.clock.now();
       await this.repo.lockColumn(tx, input.statusId);
+      const receipt = retryReceipt(moveKey, input);
+      if (receipt) {
+        const current = await this.tasks.visible(tx, access, taskId, true);
+        if (await this.repo.hasReceipt(tx, ctx.userId, current.id, 'task.moved', receipt)) {
+          return { view: await this.changeView(tx, ctx.userId, current, [], now), jobs: [] };
+        }
+      }
       const task = await this.tasks.forChange(tx, access, taskId, input.version, 'live');
       const status = input.statusId === task.statusId ? { id: task.statusId, category: task.status.category } : await this.liveStatus(tx, input.statusId);
       let previous: number | null = null;
@@ -276,7 +289,7 @@ export class TasksService {
         after: taskFields(updated),
         changes,
         meta,
-        extra: { afterTaskId },
+        extra: { afterTaskId, ...receipt },
       });
       const view = await this.changeView(tx, ctx.userId, updated, await this.completionWarnings(tx, updated, task.status.category), now);
       const jobs = task.status.category !== 'DONE' && updated.status.category === 'DONE'
@@ -586,4 +599,12 @@ function changeData(changes: readonly FieldChange[], after: ReturnType<typeof ta
     }
   }
   return data;
+}
+
+function retryReceipt(key: string | undefined, input: UpdateTaskInput | MoveTaskInput) {
+  if (key === undefined) return undefined;
+  if (!isUUID(key)) throw invalidField('Idempotency-Key', 'Use a UUID for the idempotency key.');
+  const retryKey = key.toLowerCase();
+  const retryDigest = createHash('sha256').update(retryKey).update(JSON.stringify(input, Object.keys(input).sort())).digest('hex');
+  return { retryKey, retryDigest };
 }

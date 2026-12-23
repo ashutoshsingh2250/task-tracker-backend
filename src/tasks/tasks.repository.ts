@@ -1,3 +1,4 @@
+import { TaskRetryConflictError } from './tasks.errors.js';
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { Prisma, type TaskActivityType, type TaskPriority, type TaskStatusCategory } from '../generated/prisma/client.js';
@@ -206,6 +207,17 @@ const SUMMARY_COLUMNS = Prisma.sql`
 /** Prisma access for tasks, statuses, watchers, and activity (deliverable 9a). Every method runs inside withTenant. */
 @Injectable()
 export class TasksRepository {
+  // Caller holds the task row lock, including while recording a first delivery.
+  async hasReceipt(tx: TenantTransaction, actorId: string, taskId: string, action: string, receipt: { retryKey: string; retryDigest: string }): Promise<boolean> {
+    const row = await tx.auditLog.findFirst({
+      where: { actorId, entityType: 'Task', entityId: taskId, action, after: { path: ['retryKey'], equals: receipt.retryKey } },
+      select: { after: true },
+    });
+    if (!row) return false;
+    if ((row.after as { retryDigest: string }).retryDigest !== receipt.retryDigest) throw new TaskRetryConflictError();
+    return true;
+  }
+
   // ------------------------------------------------------------ statuses
 
   listStatuses(tx: TenantTransaction, includeInactive: boolean): Promise<StatusRecord[]> {

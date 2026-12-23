@@ -61,6 +61,15 @@ describe('Tasks', () => {
   const fieldsOf = (response: Parameters<typeof problemOf>[0]) => problemOf(response).errors?.map((e) => e.field);
   const ids = (tasks: { id: string }[]) => tasks.map((task) => task.id);
 
+  it('replays concurrent offline changes without another version increment', async () => {
+    const task = await createTask(t.server, emp1.cookie, { title: 'Offline edit' });
+    const key = crypto.randomUUID();
+    const send = () => patch(emp1, task.id, { version: task.version, title: 'Updated offline' }).set('Idempotency-Key', key).expect(200);
+    const results = await Promise.all([send(), send()]);
+    for (const result of results) expect(bodyOf<TaskBody>(result).version).toBe(task.version + 1);
+    await patch(emp1, task.id, { version: task.version, title: 'Another change' }).set('Idempotency-Key', key).expect(409);
+  });
+
   describe('create', () => {
     it('creates a task in the first TODO status with the creator watching, and validates the fields', async () => {
       const task = await createTask(t.server, emp1.cookie, { title: '  Count the pallets  ', description: 'Line one\nLine two', priority: 'HIGH', dueAt: '2040-01-02T18:00:00+05:30' });

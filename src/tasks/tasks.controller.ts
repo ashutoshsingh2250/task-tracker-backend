@@ -5,6 +5,7 @@ import {
   ApiCookieAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
+  ApiHeader,
   ApiNoContentResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -188,6 +189,7 @@ export class TasksController {
 
   @RequirePermission('tasks:write')
   @Patch(':taskId')
+  @ApiHeader({ name: 'Idempotency-Key', required: false, schema: { type: 'string', format: 'uuid' }, description: 'Reuse the same UUID for retries of one offline change.' })
   @ApiOkResponse({ type: TaskChangeResponse, description: 'warnings has open-subtasks when a parent was completed with subtasks still open.' })
   @ApiForbiddenResponse({ description: 'task-not-editable (not the creator or assignee), or permission-denied or out-of-scope for an assignee change.' })
   @ApiNotFoundResponse({ description: NOT_VISIBLE })
@@ -200,11 +202,12 @@ export class TasksController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<TaskChangeResponse> {
-    return this.tasks.update(user, access, taskId, body, requestMeta(request, response));
+    return this.tasks.update(user, access, taskId, body, requestMeta(request, response), request.get('Idempotency-Key'));
   }
 
   @RequirePermission('tasks:write')
   @Post(':taskId/move')
+  @ApiHeader({ name: 'Idempotency-Key', required: false, schema: { type: 'string', format: 'uuid' }, description: 'Reuse the same UUID for retries of one offline change.' })
   @HttpCode(HttpStatus.OK)
   @ApiOkResponse({ type: TaskChangeResponse })
   @ApiForbiddenResponse({ description: 'task-not-editable.' })
@@ -218,7 +221,7 @@ export class TasksController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<TaskChangeResponse> {
-    return this.tasks.move(user, access, taskId, body, requestMeta(request, response));
+    return this.tasks.move(user, access, taskId, body, requestMeta(request, response), request.get('Idempotency-Key'));
   }
 
   @RequirePermission('tasks:write')
