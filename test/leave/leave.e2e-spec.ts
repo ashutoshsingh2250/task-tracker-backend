@@ -96,10 +96,10 @@ describe('Leave requests', { timeout: 90_000 }, () => {
   }
 
   /** Seeds the user's balance row for a type + year (creditedDays 0, so manualDays is the whole credit). */
-  const seedBalance = async (userId: string, typeId: string, balanceDays: number, usedDays = 0) => {
+  const seedBalance = async (userId: string, typeId: string, balanceDays: number, usedDays = 0, year = yearOf()) => {
     await runInTenant(owner, tenant.id, (tx) =>
       tx.leaveBalance.create({
-        data: { tenantId: tenant.id, userId, leaveTypeId: typeId, year: yearOf(), balanceDays, usedDays, creditedDays: 0, manualDays: balanceDays },
+        data: { tenantId: tenant.id, userId, leaveTypeId: typeId, year, balanceDays, usedDays, creditedDays: 0, manualDays: balanceDays },
       }),
     );
   };
@@ -304,7 +304,9 @@ describe('Leave requests', { timeout: 90_000 }, () => {
     it('re-checks overlaps and holidays on the final approval', async () => {
       const type = await freshType();
       const e = await person();
-      await seedBalance(e.id, type.id, 30);
+      // The holiday can fall in January even when the overlapping requests start in December.
+      const years = new Set([2, 3, 5, 6].map((offset) => Number(inDays(offset).slice(0, 4))));
+      for (const year of years) await seedBalance(e.id, type.id, 30, 0, year);
       const first = await requestFor(e.cookie, type.id, inDays(2), inDays(3));
       await decide(admin, first.id, 'approve').expect(200);
       t.clock.advance(1000);
