@@ -169,6 +169,20 @@ export class TodayTask {
   priority: string;
 }
 
+export class TodayStartingTask {
+  @ApiProperty({ format: 'uuid' })
+  id: string;
+
+  @ApiProperty()
+  title: string;
+
+  @ApiProperty()
+  startAt: string;
+
+  @ApiProperty()
+  priority: string;
+}
+
 /** A leave balance on the Today screen. */
 export class TodayLeave {
   @ApiProperty()
@@ -214,6 +228,9 @@ export class TodayResponse {
 
   @ApiProperty({ type: [TodayTask] })
   dueTasks: TodayTask[];
+
+  @ApiPropertyOptional({ type: [TodayStartingTask], description: 'Open tasks starting today without a deadline due today or earlier.' })
+  startingTasks?: TodayStartingTask[];
 
   @ApiProperty({ type: [TodayLeave] })
   leave: TodayLeave[];

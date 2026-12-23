@@ -17,7 +17,7 @@ import { ReportsQueries } from './reports-queries.js';
 import { ReportsRepository } from './reports.repository.js';
 import { UnknownReportTypeError } from './reports.errors.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import { localDate, zonedInstant } from '../common/timezone.js';
+import { addDays, localDate, zonedInstant } from '../common/timezone.js';
 import { REPORT_EXPORTS_QUEUE, type ExportJob } from './reports.processor.js';
 import { getQueueToken } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
@@ -230,7 +230,24 @@ export class ReportsService {
       const punchWorkDateToShow = sessionDate && (sessionDate === currentWorkDate || openSession) ? sessionDate : currentWorkDate;
       const myDay = await this.attendanceDays.evaluate(tx, ctx.tenantId, ctx.userId, punchWorkDateToShow);
       const flagged = await tx.punch.count({ where: { status: 'FLAGGED', source: { not: 'REGULARIZATION' }, reviews: { none: {} }, userId: { not: ctx.userId }, user: userWhere } });
-      const taskRows = await tx.task.findMany({ where: { deletedAt: null, assignee: userWhere, status: { category: { not: 'DONE' } }, dueAt: { gte: zonedInstant(today, 0, tenantTimezone), lt: now } }, select: { id: true, title: true, dueAt: true, priority: true } });
+      const start = zonedInstant(today, 0, tenantTimezone);
+      const end = zonedInstant(addDays(today, 1), 0, tenantTimezone);
+      const taskRows = await tx.task.findMany({
+        where: {
+          deletedAt: null,
+          assignee: userWhere,
+          status: { category: { not: 'DONE' } },
+          OR: [{ dueAt: { lt: end } }, { startAt: { gte: start, lt: end } }],
+        },
+        select: { id: true, title: true, dueAt: true, startAt: true, priority: true },
+        orderBy: [{ dueAt: 'asc' }, { startAt: 'asc' }, { id: 'asc' }],
+      });
+      const dueTasks: TodayView['dueTasks'] = [];
+      const startingTasks: TodayView['startingTasks'] = [];
+      for (const { id, title, priority, dueAt, startAt } of taskRows) {
+        if (dueAt && dueAt < end) dueTasks.push({ id, title, priority, dueAt: dueAt.toISOString() });
+        else if (startAt) startingTasks.push({ id, title, priority, startAt: startAt.toISOString() });
+      }
       const balanceRows = await tx.leaveBalance.findMany({ where: { user: userWhere, year: Number(today.slice(0, 4)) }, select: { balanceDays: true, usedDays: true, leaveType: { select: { name: true } } } });
       const policy = actor.site && !actor.site.deletedAt
         ? await this.policies.effectivePolicyForSite(tx, ctx.tenantId, actor.site)
@@ -247,7 +264,8 @@ export class ReportsService {
         punchSession: { open: openSession, startedAt: openSession ? session.last!.serverTime.toISOString() : null },
         accuracyThresholdM: policy.accuracyThresholdM,
         flaggedCount: flagged,
-        dueTasks: taskRows.slice(0, 10).map((t) => ({ id: t.id, title: t.title, dueAt: t.dueAt!.toISOString(), priority: t.priority })),
+        dueTasks,
+        startingTasks,
         leave: balanceRows.map((b) => ({ type: b.leaveType.name, balance: b.balanceDays.toNumber(), used: b.usedDays.toNumber(), remaining: b.balanceDays.toNumber() - b.usedDays.toNumber() })),
       };
     });
@@ -262,6 +280,7 @@ export interface TodayView {
   punchState: { status: string; workedMinutes: number; firstIn: string | null; lastOut: string | null } | null;
   punchSession: { open: boolean; startedAt: string | null };
   flaggedCount: number;
+  startingTasks: { id: string; title: string; startAt: string; priority: string }[];
   dueTasks: { id: string; title: string; dueAt: string; priority: string }[];
   leave: { type: string; balance: number; used: number; remaining: number }[];
 }

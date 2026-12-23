@@ -6,7 +6,7 @@ import { runInTenant } from '../../src/prisma/prisma.service.js';
 import { ownerClient } from '../database/helpers.js';
 import { seedTenant } from '../support/auth-fixtures.js';
 import { placeUser, seedSignedInUser, createCustomRole, assignRole } from '../support/rbac-fixtures.js';
-import { localDate } from '../../src/common/timezone.js';
+import { addDays, localDate, zonedInstant } from '../../src/common/timezone.js';
 import { apiDelete, apiGet, apiPost, bodyOf, createTestApp, type TestApp } from '../support/test-app.js';
 
 const BASE = '/reports';
@@ -56,7 +56,7 @@ describe('Reports, Today, exports, and schedules', { timeout: 90_000 }, () => {
   let doneStatusId: string;
 
   const today = () => localDate(t.clock.now(), TZ);
-  const task = async (input: { title: string; assigneeId: string; statusId?: string; completedAt?: Date | null; dueAt?: Date | null }) =>
+  const task = async (input: { title: string; assigneeId: string; statusId?: string; completedAt?: Date | null; startAt?: Date; dueAt?: Date | null }) =>
     runInTenant(owner, tenant.id, async (tx) => {
       const statusId = input.statusId ?? todoStatusId;
       const count = await tx.task.count({ where: { statusId } });
@@ -70,6 +70,7 @@ describe('Reports, Today, exports, and schedules', { timeout: 90_000 }, () => {
           assigneeId: input.assigneeId,
           sortOrder: (count + 1) * 1024,
           completedAt: input.completedAt ?? null,
+          startAt: input.startAt,
           dueAt: input.dueAt ?? null,
         },
       });
@@ -160,14 +161,28 @@ describe('Reports, Today, exports, and schedules', { timeout: 90_000 }, () => {
       },
     }));
     await addPunch('IN', firstIn);
+    const start = zonedInstant(today(), 0, TZ);
+    const end = zonedInstant(addDays(today(), 1), 0, TZ);
+    await task({ title: 'Yesterday', assigneeId: direct.id, dueAt: new Date(start.getTime() - 1) });
+    await task({ title: 'Starts only', assigneeId: direct.id, startAt: start });
+    await task({ title: 'Starts today', assigneeId: direct.id, startAt: start, dueAt: end });
+    await task({ title: 'Tomorrow', assigneeId: direct.id, startAt: end, dueAt: end });
+    await task({ title: 'Private start', assigneeId: unrelated.id, startAt: start });
+    for (let i = 0; i < 11; i++) {
+      await task({ title: 'Later ' + i, assigneeId: direct.id, startAt: start, dueAt: new Date(end.getTime() - 1) });
+    }
     await task({ title: 'Scoped due task', assigneeId: direct.id, dueAt: new Date(t.clock.now().getTime() - 60_000) });
     await task({ title: 'Out of scope due task', assigneeId: unrelated.id, dueAt: new Date(t.clock.now().getTime() - 60_000) });
 
     const response = await apiGet(t.server, `${BASE}/today`).set('Cookie', manager.cookie).expect(200);
     expect(response.headers['cache-control']).toBe('no-store');
-    const todayView = bodyOf<{ punchState: { status: string } | null; punchSession: { open: boolean; startedAt: string | null }; dueTasks: { title: string }[] }>(response);
+    const todayView = bodyOf<{ punchState: { status: string } | null; punchSession: { open: boolean; startedAt: string | null }; startingTasks: { title: string }[]; dueTasks: { title: string }[] }>(response);
     expect(todayView.punchState).toMatchObject({ status: 'INCOMPLETE', firstIn: firstIn.toISOString(), lastOut: null });
     expect(todayView.punchSession).toEqual({ open: true, startedAt: firstIn.toISOString() });
+    expect(todayView.startingTasks.map((item) => item.title).sort()).toEqual(['Starts only', 'Starts today']);
+    expect(todayView.dueTasks.filter((item) => item.title.startsWith('Later '))).toHaveLength(11);
+    expect(todayView.dueTasks.map((item) => item.title)).toContain('Yesterday');
+    expect(todayView.dueTasks.map((item) => item.title)).not.toContain('Tomorrow');
     expect(todayView.dueTasks.map((item) => item.title)).toContain('Scoped due task');
     expect(todayView.dueTasks.map((item) => item.title)).not.toContain('Out of scope due task');
     const serialized = JSON.stringify(response.body);
