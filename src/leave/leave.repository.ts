@@ -326,9 +326,19 @@ export class LeaveRepository {
   }
 
   /** The users' leave requests the team calendar shows: away dates and half days, without type or reason. */
+  calendarPeople(tx: TenantTransaction, scope: Prisma.UserWhereInput, from: string, to: string, after: string | undefined, take: number) {
+    return tx.user.findMany({
+      where: { AND: [scope, { id: after ? { gt: after } : undefined, leaveRequests: { some: {
+        status: 'APPROVED', endDate: { gte: toDateColumn(from) }, startDate: { lte: toDateColumn(to) },
+      } } }] },
+      select: { id: true }, orderBy: { id: 'asc' }, take,
+    });
+  }
+
   async teamLeaveRequests(tx: TenantTransaction, userWhere: Prisma.UserWhereInput, from: string, to: string): Promise<{ id: string; userId: string; startDate: string; endDate: string; startDayPart: DayPart; endDayPart: DayPart }[]> {
     const rows = await tx.leaveRequest.findMany({
       where: { status: 'APPROVED', user: userWhere, endDate: { gte: toDateColumn(from) }, startDate: { lte: toDateColumn(to) } },
+      orderBy: [{ startDate: 'asc' }, { id: 'asc' }],
       select: { id: true, userId: true, startDate: true, endDate: true, startDayPart: true, endDayPart: true },
     });
     return rows.map((row) => ({

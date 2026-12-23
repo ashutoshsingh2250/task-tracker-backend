@@ -1,3 +1,4 @@
+import { PageQueryDto } from '../common/pagination.js';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsCalendarDate } from '../attendance/attendance.dto.js';
 import { IsIn, IsInt, IsOptional, IsUUID, Max, MaxLength, Min } from 'class-validator';
@@ -6,7 +7,7 @@ import { REPORT_TYPES } from './reports.catalog.js';
 export const EXPORT_FORMATS = ['CSV', 'XLSX', 'PDF'] as const;
 
 /** The window, person, site, and year params a report may carry (ids, dates, and enums only). */
-export class ReportQueryDto {
+export class ReportQueryDto extends PageQueryDto {
   @ApiPropertyOptional({ format: 'date', description: 'The window start, YYYY-MM-DD.' })
   @IsOptional()
   @IsCalendarDate()
@@ -61,6 +62,9 @@ export class CreateScheduleDto {
 
 /** One standard report: its title, context, headers, and rows, for inline reads. */
 export class ReportView {
+  @ApiProperty({ type: String, nullable: true })
+  nextCursor: string | null;
+
   @ApiProperty()
   type: string;
 

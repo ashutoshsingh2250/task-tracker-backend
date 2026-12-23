@@ -405,6 +405,15 @@ describe('Leave requests', { timeout: 90_000 }, () => {
       const calendar = bodyOf<{ from: string; to: string; users: { userId: string; leaves: { startDate: string; endDate: string; startDayPart: string }[] }[] }>(
         await apiGet(t.server, BASE + '/calendar').set('Cookie', viewer.cookie).expect(200),
       );
+      const path = BASE + '/calendar?limit=1';
+      const page = bodyOf<{ users: { userId: string }[]; nextCursor: string | null }>(await apiGet(t.server, path).set('Cookie', viewer.cookie).expect(200));
+      expect(page.users).toEqual(calendar.users.slice(0, 1));
+      if (calendar.users.length > 1) {
+        expect(page.nextCursor).toBeTruthy();
+        const next = bodyOf<typeof page>(await apiGet(t.server, path + '&cursor=' + page.nextCursor).set('Cookie', viewer.cookie).expect(200));
+        expect(next.users).toEqual(calendar.users.slice(1, 2));
+      }
+      await apiGet(t.server, path + '&cursor=invalid').set('Cookie', viewer.cookie).expect(400);
       const entry = calendar.users.find((row) => row.userId === e.id);
       expect(entry?.leaves.map((leave) => [leave.startDate, leave.endDate, leave.startDayPart])).toEqual([[inDays(2), inDays(4), 'FIRST_HALF']]);
       expect(JSON.stringify(calendar)).not.toContain(REASON);

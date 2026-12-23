@@ -125,6 +125,14 @@ describe('Reports, Today, exports, and schedules', { timeout: 90_000 }, () => {
 
     const report = bodyOf<ReportView>(await apiGet(t.server, `${BASE}/types/task-completion?from=${today()}&to=${today()}`).set('Cookie', manager.cookie).expect(200));
     expect(report.type).toBe('task-completion');
+    const path = BASE + '/types/task-completion?from=' + today() + '&to=' + today() + '&limit=1';
+    const first = bodyOf<ReportView & { nextCursor: string }>(await apiGet(t.server, path).set('Cookie', manager.cookie).expect(200));
+    expect(first.rows).toHaveLength(1);
+    expect(first.nextCursor).toBeTruthy();
+    const second = bodyOf<ReportView>(await apiGet(t.server, path + '&cursor=' + first.nextCursor).set('Cookie', manager.cookie).expect(200));
+    expect(second.rows).toHaveLength(1);
+    expect([...first.rows, ...second.rows]).toEqual(expect.arrayContaining(report.rows.slice(0, 2)));
+    await apiGet(t.server, path + '&cursor=invalid').set('Cookie', manager.cookie).expect(400);
     const rendered = JSON.stringify(report.rows);
     expect(rendered).toContain('Test user');
     const names = await runInTenant(owner, tenant.id, (tx) => tx.user.findMany({ where: { id: { in: [manager.id, direct.id, indirect.id, unrelated.id] } }, select: { id: true, name: true } }));

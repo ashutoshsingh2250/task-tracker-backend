@@ -43,19 +43,23 @@ export class ReportsQueries {
     userWhere: Prisma.UserWhereInput,
     timezone: string,
     now: Date,
+    page?: { skip: number; take: number },
   ): Promise<ReportData> {
     const columns: ReportColumns = REPORT_COLUMNS[type];
     const rows: (string | number | null)[][] = [];
     switch (type) {
       case 'attendance-register':
-        rows.push(...(await this.attendanceRegister(tx, params, userWhere, timezone)));
+        rows.push(...(await this.attendanceRegister(tx, params, userWhere, timezone, page)));
         break;
       case 'late-early':
       case 'overtime': {
         const from = typeof params.from === 'string' ? params.from : defaultFrom(params, timezone, now);
         const to = typeof params.to === 'string' ? params.to : localDate(now, timezone);
+        if (page) userWhere = await this.repo.peoplePage(tx, userWhere, {
+          attendanceDays: { some: { workDate: { gte: toDateColumn(from), lte: toDateColumn(to) } } },
+        }, page);
         const days = await this.repo.attendanceDays(tx, userWhere, from, to);
-        const names = await this.repo.userNames(tx, userWhere);
+        const names = await this.repo.userNames(tx, !page ? userWhere : { AND: [userWhere, { id: { in: days.map((row) => row.userId) } }] });
         const byUser = new Map<string, { late: number; early: number; overtime: number }>();
         for (const day of days) {
           let bucket = byUser.get(day.userId);
@@ -79,8 +83,8 @@ export class ReportsQueries {
       }
       case 'leave-balances': {
         const year = params.year === undefined ? Number(localDate(now, timezone).slice(0, 4)) : (params.year as number);
-        const balances = await this.repo.leaveBalances(tx, userWhere, year);
-        const names = await this.repo.userNames(tx, userWhere);
+        const balances = await this.repo.leaveBalances(tx, userWhere, year, page);
+        const names = await this.repo.userNames(tx, !page ? userWhere : { AND: [userWhere, { id: { in: balances.map((row) => row.userId) } }] });
         for (const balance of balances) {
           rows.push([
             personOf(names.get(balance.userId)),
@@ -96,8 +100,9 @@ export class ReportsQueries {
       case 'task-completion': {
         const from = typeof params.from === 'string' ? params.from : defaultFrom(params, timezone, now);
         const to = typeof params.to === 'string' ? params.to : localDate(now, timezone);
+        if (page) userWhere = await this.repo.peoplePage(tx, userWhere, { assignedTasks: { some: { deletedAt: null } } }, page);
         const tasks = await this.repo.taskCompletion(tx, userWhere);
-        const names = await this.repo.userNames(tx, userWhere);
+        const names = await this.repo.userNames(tx, !page ? userWhere : { AND: [userWhere, { id: { in: tasks.flatMap((row) => row.assigneeId ? [row.assigneeId] : []) } }] });
         const start = toDateColumn(from);
         const end = toDateColumn(to);
         const byUser = new Map<string, { completed: number; open: number }>();
@@ -123,8 +128,8 @@ export class ReportsQueries {
         break;
       }
       case 'overdue-tasks': {
-        const tasks = await this.repo.overdueTasks(tx, userWhere, now);
-        const names = await this.repo.userNames(tx, userWhere);
+        const tasks = await this.repo.overdueTasks(tx, userWhere, now, page);
+        const names = await this.repo.userNames(tx, !page ? userWhere : { AND: [userWhere, { id: { in: tasks.flatMap((row) => row.assigneeId ? [row.assigneeId] : []) } }] });
         for (const task of tasks) {
           const daysOverdue = task.dueAt ? Math.max(0, Math.floor((now.getTime() - task.dueAt.getTime()) / DAY_MS)) : null;
           rows.push([task.title, personOf(task.assigneeId ? names.get(task.assigneeId) : undefined) ?? 'Unassigned', task.priority, task.dueAt ? localDate(task.dueAt, timezone) : null, daysOverdue]);
@@ -134,8 +139,8 @@ export class ReportsQueries {
       case 'timesheet-utilization': {
         const from = typeof params.from === 'string' ? params.from : defaultFrom(params, timezone, now);
         const to = typeof params.to === 'string' ? params.to : localDate(now, timezone);
-        const entries = await this.repo.utilization(tx, userWhere, from, to);
-        const names = await this.repo.userNames(tx, userWhere);
+        const entries = await this.repo.utilization(tx, userWhere, from, to, page);
+        const names = await this.repo.userNames(tx, !page ? userWhere : { AND: [userWhere, { id: { in: entries.map((row) => row.userId) } }] });
         for (const entry of entries) {
           rows.push([personOf(names.get(entry.userId)), entry.task?.title ?? 'Unassigned task', entry.minutes]);
         }
@@ -147,12 +152,12 @@ export class ReportsQueries {
   }
 
   /** One row per person-day, with local times. */
-  private async attendanceRegister(tx: TenantTransaction, params: Record<string, unknown>, userWhere: Prisma.UserWhereInput, timezone: string): Promise<(string | number | null)[][]> {
+  private async attendanceRegister(tx: TenantTransaction, params: Record<string, unknown>, userWhere: Prisma.UserWhereInput, timezone: string, page?: { skip: number; take: number }): Promise<(string | number | null)[][]> {
     const now = new Date();
     const from = typeof params.from === 'string' ? params.from : defaultFrom(params, timezone, now);
     const to = typeof params.to === 'string' ? params.to : localDate(now, timezone);
-    const days = await this.repo.attendanceDays(tx, userWhere, from, to);
-    const names = await this.repo.userNames(tx, userWhere);
+    const days = await this.repo.attendanceDays(tx, userWhere, from, to, page);
+    const names = await this.repo.userNames(tx, !page ? userWhere : { AND: [userWhere, { id: { in: days.map((row) => row.userId) } }] });
     const rows: (string | number | null)[][] = [];
     for (const day of days) {
       rows.push([

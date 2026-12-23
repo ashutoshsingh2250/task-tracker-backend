@@ -80,7 +80,7 @@ export class ReportsController {
   @ApiForbiddenResponse({ description: 'reports:read is missing.' })
   @ApiNotFoundResponse({ description: 'unknown-report-type when the type is not a catalog key.' })
   read(@CurrentUser() user: AuthContext, @CurrentAccess() access: Access, @Param('type') type: string, @Query() query: ReportQueryDto): Promise<ReportView> {
-    return this.reports.read(user, access, type, reportParams(query));
+    return this.reports.read(user, access, type, reportParams(query), query);
   }
 
   @RequirePermission('reports:export')

@@ -1,3 +1,4 @@
+import { DEFAULT_PAGE_SIZE, type PageQueryDto } from '../common/pagination.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { writeAudit } from '../audit/audit.repository.js';
 import { type AuthContext, type RequestMeta } from '../auth/auth-context.js';
@@ -49,7 +50,12 @@ export class ReportsService {
   }
 
   /** Reads one standard report's rows, in the caller's reports:read scope. */
-  async read(ctx: AuthContext, access: Access, type: string, params: Record<string, unknown>): Promise<ReportData> {
+  async read(ctx: AuthContext, access: Access, type: string, params: Record<string, unknown>, page: PageQueryDto = {}): Promise<ReportData & { nextCursor: string | null }> {
+    const limit = Number(page.limit ?? DEFAULT_PAGE_SIZE);
+    if (page.cursor !== undefined && !/^r[1-9][0-9]{0,8}$/.test(page.cursor)) {
+      throw new RequestValidationError([{ field: 'cursor', messages: ['Use the nextCursor from the previous page.'] }]);
+    }
+    const skip = page.cursor ? Number(page.cursor.slice(1)) : 0;
     const reportType = requireReportType(type);
     const paramErrors = reportParamErrors(reportType, params);
     if (paramErrors.length > 0) {
@@ -58,7 +64,8 @@ export class ReportsService {
     return this.prisma.withTenant(ctx.tenantId, async (tx) => {
       const reach = await this.userWhere(tx, access);
       const timezone = await this.tenantTimezone(tx, ctx.tenantId);
-      return this.queries.rowsFor(tx, ctx.tenantId, reportType, params, reach.where, timezone, this.clock.now());
+      const data = await this.queries.rowsFor(tx, ctx.tenantId, reportType, params, reach.where, timezone, this.clock.now(), { skip, take: limit + 1 });
+      return { ...data, rows: data.rows.slice(0, limit), nextCursor: data.rows.length > limit ? 'r' + (skip + limit) : null };
     });
   }
 

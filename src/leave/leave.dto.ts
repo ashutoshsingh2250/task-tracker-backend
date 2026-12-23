@@ -114,7 +114,7 @@ export class LeaveDecisionDto {
 }
 
 
-export class LeaveCalendarQueryDto {
+export class LeaveCalendarQueryDto extends PageQueryDto {
   @ApiPropertyOptional({ description: 'The window start, YYYY-MM-DD. Default: 31 days ago.' })
   @IsOptional()
   @IsCalendarDate()
@@ -316,6 +316,9 @@ export class TeamCalendarUserLeaves {
 }
 
 export class TeamCalendarResponse {
+  @ApiProperty({ type: String, nullable: true })
+  nextCursor: string | null;
+
   @ApiProperty({ format: 'date' })
   from: string;
 
