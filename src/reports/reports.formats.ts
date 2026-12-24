@@ -15,6 +15,7 @@ export interface ReportData {
   headers: string[];
   /** Rows of cell values; numbers stay numbers so XLSX keeps them as numbers. */
   rows: (string | number | null)[][];
+  taskIds?: (string | null)[];
   /** A one-line context under the title (the window, a user), shown on the PDF only. */
   context: string | null;
 }

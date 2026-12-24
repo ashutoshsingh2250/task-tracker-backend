@@ -65,7 +65,7 @@ export class ReportsService {
       const reach = await this.userWhere(tx, access);
       const timezone = await this.tenantTimezone(tx, ctx.tenantId);
       const data = await this.queries.rowsFor(tx, ctx.tenantId, reportType, params, reach.where, timezone, this.clock.now(), { skip, take: limit + 1 });
-      return { ...data, rows: data.rows.slice(0, limit), nextCursor: data.rows.length > limit ? 'r' + (skip + limit) : null };
+      return { ...data, taskIds: data.taskIds?.slice(0, limit), rows: data.rows.slice(0, limit), nextCursor: data.rows.length > limit ? 'r' + (skip + limit) : null };
     });
   }
 

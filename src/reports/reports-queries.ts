@@ -47,6 +47,7 @@ export class ReportsQueries {
   ): Promise<ReportData> {
     const columns: ReportColumns = REPORT_COLUMNS[type];
     const rows: (string | number | null)[][] = [];
+    const taskIds: (string | null)[] = [];
     switch (type) {
       case 'attendance-register':
         rows.push(...(await this.attendanceRegister(tx, params, userWhere, timezone, page)));
@@ -132,6 +133,7 @@ export class ReportsQueries {
         const names = await this.repo.userNames(tx, !page ? userWhere : { AND: [userWhere, { id: { in: tasks.flatMap((row) => row.assigneeId ? [row.assigneeId] : []) } }] });
         for (const task of tasks) {
           const daysOverdue = task.dueAt ? Math.max(0, Math.floor((now.getTime() - task.dueAt.getTime()) / DAY_MS)) : null;
+          if (page) taskIds.push(task.id);
           rows.push([task.title, personOf(task.assigneeId ? names.get(task.assigneeId) : undefined) ?? 'Unassigned', task.priority, task.dueAt ? localDate(task.dueAt, timezone) : null, daysOverdue]);
         }
         break;
@@ -142,13 +144,14 @@ export class ReportsQueries {
         const entries = await this.repo.utilization(tx, userWhere, from, to, page);
         const names = await this.repo.userNames(tx, !page ? userWhere : { AND: [userWhere, { id: { in: entries.map((row) => row.userId) } }] });
         for (const entry of entries) {
+          if (page) taskIds.push(entry.task?.id ?? null);
           rows.push([personOf(names.get(entry.userId)), entry.task?.title ?? 'Unassigned task', entry.minutes]);
         }
         break;
       }
     }
     const { title, context } = this.title(type, params, timezone);
-    return { type, title, headers: columns.headers, rows, context };
+    return { type, title, headers: columns.headers, rows, context, ...(taskIds.length && { taskIds }) };
   }
 
   /** One row per person-day, with local times. */

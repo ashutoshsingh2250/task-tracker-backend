@@ -79,6 +79,9 @@ export class ReportView {
 
   @ApiProperty()
   rows: (string | number | null)[][];
+
+  @ApiPropertyOptional({ type: 'array', items: { type: 'string', nullable: true }, description: 'Task ID per row for task and utilization reports. Null for unlinked entries.' })
+  taskIds?: (string | null)[];
 }
 
 export class ExportCreatedResponse {

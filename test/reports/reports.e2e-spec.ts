@@ -117,6 +117,15 @@ describe('Reports, Today, exports, and schedules', { timeout: 90_000 }, () => {
     await Promise.all([t.close(), owner.$disconnect()]);
   });
 
+  it('matches overdue links to scoped rows without leaking the pagination lookahead', async () => {
+    const dueAt = new Date('2020-01-01T00:00:00Z');
+    await task({ title: 'Duplicate', assigneeId: unrelated.id, dueAt: new Date('2019-01-01T00:00:00Z') });
+    const first = await task({ title: 'Duplicate', assigneeId: direct.id, dueAt });
+    await task({ title: 'Duplicate', assigneeId: indirect.id, dueAt: new Date('2020-01-02T00:00:00Z') });
+    const report = bodyOf<{ taskIds: string[] }>(await apiGet(t.server, BASE + '/types/overdue-tasks?limit=1').set('Cookie', manager.cookie).expect(200));
+    expect(report.taskIds).toEqual([first.id]);
+  });
+
   it('limits report rows to direct and indirect reports and denies readers without reports:read', async () => {
     const completedAt = new Date(t.clock.now().getTime() - 60_000);
     await task({ title: 'Direct report task', assigneeId: direct.id, statusId: doneStatusId, completedAt });
