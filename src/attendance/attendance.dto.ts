@@ -282,6 +282,20 @@ export class GeofenceResponse {
 // ---------------------------------------------------------------- shifts
 
 export class CreateShiftDto {
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Omit or use null for fixed. Zero allows any start. Positive minutes from startTime to latest start. End minus start minus unpaid break sets the work target.' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1439)
+  flexWindowMinutes?: number | null;
+
+  @ApiPropertyOptional({ default: 50 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  halfDayPercent?: number;
+
   @ApiProperty({ example: 'General' })
   @IsString()
   @Length(1, 100)
@@ -331,6 +345,20 @@ export class CreateShiftDto {
 }
 
 export class UpdateShiftDto {
+  @ApiPropertyOptional({ type: Number, nullable: true, description: 'Omit or use null for fixed. Zero allows any start. Positive minutes from startTime to latest start. End minus start minus unpaid break sets the work target.' })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1439)
+  flexWindowMinutes?: number | null;
+
+  @ApiPropertyOptional({ default: 50 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(100)
+  halfDayPercent?: number;
+
   @ApiPropertyOptional({ example: 'General' })
   @IsOptional()
   @IsString()
@@ -379,6 +407,12 @@ export class UpdateShiftDto {
 }
 
 export class ShiftResponse {
+  @ApiProperty({ type: Number, nullable: true })
+  flexWindowMinutes: number | null;
+
+  @ApiProperty()
+  halfDayPercent: number;
+
   @ApiProperty({ format: 'uuid' })
   id: string;
 

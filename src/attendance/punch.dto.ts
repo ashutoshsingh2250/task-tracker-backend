@@ -129,6 +129,12 @@ export class PunchRecordResponse {
 }
 
 export class ShiftTimingResponse {
+  @ApiProperty({ type: Number, nullable: true })
+  flexWindowMinutes: number | null;
+
+  @ApiProperty()
+  halfDayPercent: number;
+
   @ApiProperty({ format: 'uuid' })
   shiftId: string;
 

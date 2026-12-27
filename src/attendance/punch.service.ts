@@ -72,6 +72,8 @@ export interface DayView {
   reviewFlags: string[];
   shift: {
     shiftId: string;
+    flexWindowMinutes: number | null;
+    halfDayPercent: number;
     startTime: string;
     endTime: string;
     breakMinutes: number;
@@ -338,6 +340,8 @@ function punchAuditView(punch: PunchRecord) {
 function shiftTimingView(shift: ShiftTiming): NonNullable<DayView['shift']> {
   return {
     shiftId: shift.shiftId,
+    flexWindowMinutes: shift.flexWindowMinutes ?? null,
+    halfDayPercent: shift.halfDayPercent ?? 50,
     startTime: formatLocalTime(shift.startMinute),
     endTime: formatLocalTime(shift.endMinute),
     breakMinutes: shift.breakMinutes,

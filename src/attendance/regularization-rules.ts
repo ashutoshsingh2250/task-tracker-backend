@@ -36,9 +36,12 @@ export function requestDateRefusal(workDate: string, today: string, windowDays: 
  * The instants proposed times may fall in: the work date from its local midnight to the next, or for an
  * overnight shift up to the shift's end the next morning, if that is later.
  */
-export function proposedTimesRange(workDate: string, timezone: string, shift: ShiftTiming | null): { from: Date; to: Date } {
+export function proposedTimesRange(workDate: string, timezone: string, shift: ShiftTiming | null, firstIn?: Date): { from: Date; to: Date } {
   const from = zonedInstant(workDate, 0, timezone);
   const midnight = zonedInstant(addDays(workDate, 1), 0, timezone);
+  if (shift?.flexWindowMinutes != null && firstIn && firstIn >= from && firstIn < midnight) {
+    return { from, to: new Date(firstIn.getTime() + 16 * 60 * 60_000) };
+  }
   if (!shift || !isOvernight(shift.startMinute, shift.endMinute)) {
     return { from, to: midnight };
   }

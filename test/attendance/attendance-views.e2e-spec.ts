@@ -869,6 +869,18 @@ describe('Attendance views and flagged-punch review', { timeout: 60_000 }, () =>
   });
 
   describe('my schedule', () => {
+    it('shows a flexible finish anchored to the first punch with the original target', async () => {
+      const id = await createShiftViaApi(t.server, admin, { flexWindowMinutes: 0, workingDays: ALL_WEEK });
+      const employee = await puncher(id);
+      await punchAt(employee.id, 'IN', today(), at(today(), 10 * 60));
+      await recompute(employee.id, today());
+      const response = await apiGet(t.server, '/attendance/me/schedule').set('Cookie', employee.cookie).expect(200);
+      expect(bodyOf<unknown>(response)).toMatchObject({
+        shift: { flexWindowMinutes: 0 },
+        flexible: { requiredMinutes: 480, expectedOut: at(today(), 19 * 60).toISOString() },
+      });
+    });
+
     it("returns only the signed-in employee's shift for the current site-local work date", async () => {
       const employee = await puncher();
       await punchAt(employee.id, 'IN', today(), at(today(), 9 * 60));

@@ -48,6 +48,16 @@ describe('Shifts', () => {
     await Promise.all([t.close(), owner.$disconnect()]);
   });
 
+  it('keeps fixed shifts by default and permits bounded or unrestricted flexible starts', async () => {
+    expect(bodyOf<ShiftView>(await create({}).expect(201))).toMatchObject({ flexWindowMinutes: null, halfDayPercent: 50 });
+    const shift = bodyOf<ShiftView>(await create({ flexWindowMinutes: 0, halfDayPercent: 60 }).expect(201));
+    expect(shift).toMatchObject({ flexWindowMinutes: 0, halfDayPercent: 60 });
+    const changed = await apiPatch(t.server, '/shifts/' + shift.id).set('Cookie', admin).send({ flexWindowMinutes: 90 }).expect(200);
+    expect(bodyOf<ShiftView>(changed)).toMatchObject({ flexWindowMinutes: 90 });
+    expect(await fieldsOf({ flexWindowMinutes: 960 })).toContain('flexWindowMinutes');
+    expect(await fieldsOf({ halfDayPercent: 101 })).toContain('halfDayPercent');
+  });
+
   it('creates a day shift, stores working days as their complement, and audits it', async () => {
     const shift = bodyOf<ShiftView>(
       await create({ name: ' General ', breakMinutes: 60, graceMinutes: 10, overtimeThresholdMinutes: 30, workingDays: ['FRI', 'MON', 'TUE', 'WED', 'THU'] }, hrAdmin).expect(201),

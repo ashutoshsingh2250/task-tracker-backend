@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { Prisma } from '../generated/prisma/client.js';
-import { toDateColumn } from '../attendance/attendance-rules.js';
+import { shiftDurationMinutes, toDateColumn } from '../attendance/attendance-rules.js';
 import { localDate } from '../common/timezone.js';
 import type { TenantTransaction } from '../prisma/prisma.service.js';
 import { type ReportColumns, REPORT_COLUMNS, type ReportType } from './reports.catalog.js';
@@ -163,6 +163,11 @@ export class ReportsQueries {
     const names = await this.repo.userNames(tx, !page ? userWhere : { AND: [userWhere, { id: { in: days.map((row) => row.userId) } }] });
     const rows: (string | number | null)[][] = [];
     for (const day of days) {
+      const flexible = day.shiftFlexWindowMinutes != null;
+      const target = day.shiftStartMinute != null && day.shiftEndMinute != null
+        ? shiftDurationMinutes(day.shiftStartMinute, day.shiftEndMinute) - (day.shiftBreakMinutes ?? 0) : null;
+      const expected = flexible && target && day.firstIn
+        ? new Date(day.firstIn.getTime() + (target + Math.max(day.shiftBreakMinutes ?? 0, day.breakMinutes)) * 60_000) : null;
       rows.push([
         day.workDate.toISOString().slice(0, 10),
         personOf(names.get(day.userId)),
@@ -174,6 +179,8 @@ export class ReportsQueries {
         day.earlyOutMinutes,
         day.overtimeMinutes,
         day.breakMinutes,
+        target ? (flexible ? 'Flexible' : 'Fixed') : null, target, flexible ? day.earlyOutMinutes : null,
+        formatLocalTime(expected, timezone), target ? Math.round(day.workedMinutes * 100 / target) : null,
       ]);
     }
     return rows;

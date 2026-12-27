@@ -58,6 +58,8 @@ const DAY_SELECT = {
   punchCount: true,
   computedAt: true,
   shiftId: true,
+  shiftFlexWindowMinutes: true,
+  shiftHalfDayPercent: true,
   shiftStartMinute: true,
   shiftEndMinute: true,
   shiftBreakMinutes: true,
@@ -243,7 +245,7 @@ export class PunchRepository {
         startDate: true,
         endDate: true,
         shift: {
-          select: { id: true, startMinute: true, endMinute: true, breakMinutes: true, graceMinutes: true, overtimeThresholdMinutes: true, weeklyOff: true },
+          select: { id: true, flexWindowMinutes: true, halfDayPercent: true, startMinute: true, endMinute: true, breakMinutes: true, graceMinutes: true, overtimeThresholdMinutes: true, weeklyOff: true },
         },
       },
     });
@@ -254,6 +256,8 @@ export class PunchRepository {
         const { shift } = match;
         byDate.set(date, {
           shiftId: shift.id,
+          flexWindowMinutes: shift.flexWindowMinutes,
+          halfDayPercent: shift.halfDayPercent,
           startMinute: shift.startMinute,
           endMinute: shift.endMinute,
           breakMinutes: shift.breakMinutes,
@@ -368,6 +372,8 @@ export class PunchRepository {
       punchCount: day.punchCount,
       computedAt: day.computedAt,
       shiftId: shift?.shiftId ?? null,
+      shiftFlexWindowMinutes: shift?.flexWindowMinutes ?? null,
+      shiftHalfDayPercent: shift?.halfDayPercent ?? null,
       shiftStartMinute: shift?.startMinute ?? null,
       shiftEndMinute: shift?.endMinute ?? null,
       shiftBreakMinutes: shift?.breakMinutes ?? null,
@@ -415,6 +421,8 @@ export function daySnapshot(day: DayRecord): ShiftTiming | null {
   }
   return {
     shiftId: day.shiftId,
+    flexWindowMinutes: day.shiftFlexWindowMinutes,
+    halfDayPercent: day.shiftHalfDayPercent ?? 50,
     startMinute: day.shiftStartMinute,
     endMinute: day.shiftEndMinute,
     breakMinutes: day.shiftBreakMinutes ?? 0,

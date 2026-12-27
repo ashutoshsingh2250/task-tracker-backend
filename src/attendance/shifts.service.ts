@@ -24,6 +24,8 @@ import { AttendanceRepository, type ShiftRecord } from './attendance.repository.
 
 export interface ShiftInput {
   name?: string;
+  flexWindowMinutes?: number | null;
+  halfDayPercent?: number;
   startTime?: string;
   endTime?: string;
   breakMinutes?: number;
@@ -35,6 +37,8 @@ export interface ShiftInput {
 export interface ShiftView {
   id: string;
   name: string;
+  flexWindowMinutes: number | null;
+  halfDayPercent: number;
   startTime: string;
   endTime: string;
   overnight: boolean;
@@ -47,7 +51,7 @@ export interface ShiftView {
   updatedAt: Date;
 }
 
-const SHIFT_FIELDS = ['name', 'startTime', 'endTime', 'breakMinutes', 'graceMinutes', 'workingDays', 'overtimeThresholdMinutes'];
+const SHIFT_FIELDS = ['name', 'flexWindowMinutes', 'halfDayPercent', 'startTime', 'endTime', 'breakMinutes', 'graceMinutes', 'workingDays', 'overtimeThresholdMinutes'];
 
 /** Shifts are tenant-wide: reading needs org:read, and changing them needs attendance:configure at tenant scope. */
 @Injectable()
@@ -71,7 +75,7 @@ export class ShiftsService {
   create(ctx: AuthContext, access: Access, input: ShiftInput & { name: string; startTime: string; endTime: string; workingDays: WeekdayValue[] }, meta: RequestMeta): Promise<ShiftView> {
     this.scope.assertAtTenant(access, 'attendance:configure', 'Creating a shift');
     const name = cleanName(input.name);
-    const timing = checkTiming(toMinute(input.startTime), toMinute(input.endTime), input.breakMinutes ?? 0);
+    const timing = checkTiming(toMinute(input.startTime), toMinute(input.endTime), input.breakMinutes ?? 0, input.flexWindowMinutes ?? null, input.halfDayPercent ?? 50);
     return this.prisma.withTenant(ctx.tenantId, async (tx) => {
       await this.repo.lockConfig(tx, ctx.tenantId);
       if (await this.repo.shiftNameTaken(tx, name)) {
@@ -104,6 +108,8 @@ export class ShiftsService {
         input.startTime === undefined ? current.startMinute : toMinute(input.startTime),
         input.endTime === undefined ? current.endMinute : toMinute(input.endTime),
         input.breakMinutes ?? current.breakMinutes,
+        input.flexWindowMinutes === undefined ? current.flexWindowMinutes : input.flexWindowMinutes,
+        input.halfDayPercent ?? current.halfDayPercent,
       );
       if (name !== undefined && (await this.repo.shiftNameTaken(tx, name, id))) {
         throw new ShiftNameTakenError();
@@ -165,18 +171,23 @@ function toMinute(time: string): number {
   return parseLocalTime(time)!;
 }
 
-function checkTiming(startMinute: number, endMinute: number, breakMinutes: number) {
+function checkTiming(startMinute: number, endMinute: number, breakMinutes: number, flexWindowMinutes: number | null, halfDayPercent: number) {
+  if (flexWindowMinutes !== null && startMinute + flexWindowMinutes >= 1440) {
+    throw new RequestValidationError([{ field: 'flexWindowMinutes', messages: ['The latest start must be on the same local date.'] }]);
+  }
   const errors = shiftTimingErrors({ startMinute, endMinute, breakMinutes });
   if (errors.length > 0) {
     throw new RequestValidationError(errors.map(({ field, message }) => ({ field, messages: [message] })));
   }
-  return { startMinute, endMinute, breakMinutes };
+  return { startMinute, endMinute, breakMinutes, flexWindowMinutes, halfDayPercent };
 }
 
 export function shiftView(shift: ShiftRecord): ShiftView {
   return {
     id: shift.id,
     name: shift.name,
+    flexWindowMinutes: shift.flexWindowMinutes,
+    halfDayPercent: shift.halfDayPercent,
     startTime: formatLocalTime(shift.startMinute),
     endTime: formatLocalTime(shift.endMinute),
     overnight: isOvernight(shift.startMinute, shift.endMinute),

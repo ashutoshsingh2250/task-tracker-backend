@@ -11,6 +11,8 @@ export type AttendanceStatusValue = 'PRESENT' | 'ABSENT' | 'LEAVE' | 'HOLIDAY' |
 /** The shift timing a day is computed with. Stored on the day, so later shift edits do not change it. */
 export interface ShiftTiming {
   shiftId: string;
+  flexWindowMinutes?: number | null;
+  halfDayPercent?: number;
   startMinute: number;
   endMinute: number;
   breakMinutes: number;
@@ -113,7 +115,7 @@ export function workDateForCheckIn(at: Date, timezone: string, shiftOn: (date: s
   const today = localDate(at, timezone);
   const minute = localMinuteOfDay(at, timezone);
   const previous = shiftOn(addDays(today, -1));
-  if (!previous || !isOvernight(previous.startMinute, previous.endMinute) || minute >= previous.endMinute) {
+  if (!previous || previous.flexWindowMinutes != null || !isOvernight(previous.startMinute, previous.endMinute) || minute >= previous.endMinute) {
     return today;
   }
   const current = shiftOn(today);
@@ -135,9 +137,12 @@ export function shiftWindow(workDate: string, timezone: string, shift: ShiftTimi
  * overnight shift ends on the next calendar day, so its date closes then. After close, an open check-in
  * stays INCOMPLETE and a new check-in starts a new session.
  */
-export function dayCloseAt(workDate: string, timezone: string, shift: ShiftTiming | null, bufferMinutes: number): Date {
+export function dayCloseAt(workDate: string, timezone: string, shift: ShiftTiming | null, bufferMinutes: number, firstIn?: Date | null): Date {
+  if (shift?.flexWindowMinutes != null && firstIn) {
+    return new Date(firstIn.getTime() + 16 * 60 * 60_000);
+  }
   const midnight = zonedInstant(addDays(workDate, 1), 0, timezone);
-  if (!shift) {
+  if (!shift || shift.flexWindowMinutes != null) {
     return midnight;
   }
   const end = shiftWindow(workDate, timezone, shift).end.getTime() + bufferMinutes * 60_000;
@@ -222,10 +227,12 @@ export function computeAttendanceDay(input: DayInput): DayResult {
   if (shift && firstIn) {
     const window = shiftWindow(input.workDate, input.timezone, shift);
     netMinutes = window.netMinutes;
-    const late = minutesBetween(window.start, firstIn);
+    const flex = shift.flexWindowMinutes;
+    const latest = flex ? zonedInstant(input.workDate, shift.startMinute + flex, input.timezone) : window.start;
+    const late = flex === 0 ? 0 : minutesBetween(latest, firstIn);
     lateMinutes = late > shift.graceMinutes ? late : 0;
     if (!open && lastOut) {
-      earlyOutMinutes = minutesBetween(lastOut, window.end);
+      earlyOutMinutes = flex == null ? minutesBetween(lastOut, window.end) : Math.max(0, netMinutes - workedMinutes);
     }
     overtimeMinutes = Math.max(0, workedMinutes - window.netMinutes - shift.overtimeThresholdMinutes);
   }
@@ -265,7 +272,7 @@ function dayStatus(
   }
   const dayOff: AttendanceStatusValue | null = input.onLeave ? 'LEAVE' : input.holiday ? 'HOLIDAY' : weekOff(input) ? 'WEEKOFF' : null;
   if (day.hasPunches) {
-    const worked = day.open ? 'INCOMPLETE' : day.netMinutes !== null && day.workedMinutes < day.netMinutes / 2 ? 'HALF_DAY' : 'PRESENT';
+    const worked = day.open ? 'INCOMPLETE' : day.netMinutes !== null && day.workedMinutes * 100 < day.netMinutes * (input.shift?.halfDayPercent ?? 50) ? 'HALF_DAY' : 'PRESENT';
     return { status: worked, record: recordable };
   }
   return { status: dayOff ?? 'ABSENT', record: recordable };

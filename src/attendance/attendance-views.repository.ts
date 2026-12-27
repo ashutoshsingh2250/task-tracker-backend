@@ -164,7 +164,7 @@ export class AttendanceViewsRepository {
     userId: string,
     workDate: string,
   ): Promise<{
-    assignment: { id: string; shift: { id: string; name: string; startMinute: number; endMinute: number; breakMinutes: number; graceMinutes: number; weeklyOff: WeekdayValue[] } } | null;
+    assignment: { id: string; shift: { id: string; name: string; flexWindowMinutes: number | null; halfDayPercent: number; startMinute: number; endMinute: number; breakMinutes: number; graceMinutes: number; weeklyOff: WeekdayValue[] } } | null;
     day: { status: string; firstIn: Date | null; lastOut: Date | null; workedMinutes: number } | null;
     punches: { id: string; type: 'IN' | 'OUT'; occurredAt: Date; status: string; flags: string[] }[];
   }> {
@@ -179,7 +179,7 @@ export class AttendanceViewsRepository {
       orderBy: { startDate: 'desc' },
       select: {
         id: true,
-        shift: { select: { id: true, name: true, startMinute: true, endMinute: true, breakMinutes: true, graceMinutes: true, weeklyOff: true } },
+        shift: { select: { id: true, name: true, flexWindowMinutes: true, halfDayPercent: true, startMinute: true, endMinute: true, breakMinutes: true, graceMinutes: true, weeklyOff: true } },
       },
     });
     const day = await tx.attendanceDay.findUnique({

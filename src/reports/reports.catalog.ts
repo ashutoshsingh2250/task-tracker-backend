@@ -26,7 +26,7 @@ export interface ReportColumns {
 }
 
 export const REPORT_COLUMNS: Record<ReportType, ReportColumns> = {
-  'attendance-register': { headers: ['Work date', 'Person', 'Status', 'Check-in', 'Check-out', 'Worked (min)', 'Late (min)', 'Early out (min)', 'Overtime (min)', 'Break (min)'], paramKeys: ['from', 'to', 'userId', 'siteId'] },
+  'attendance-register': { headers: ['Work date', 'Person', 'Status', 'Check-in', 'Check-out', 'Worked (min)', 'Late (min)', 'Early out (min)', 'Overtime (min)', 'Break (min)', 'Shift type', 'Required (min)', 'Short (min)', 'Expected checkout', 'Completion (%)'], paramKeys: ['from', 'to', 'userId', 'siteId'] },
   'late-early': { headers: ['Person', 'Late (min)', 'Early out (min)'], paramKeys: ['from', 'to'] },
   'overtime': { headers: ['Person', 'Overtime (min)'], paramKeys: ['from', 'to'] },
   'leave-balances': { headers: ['Person', 'Leave type', 'Year', 'Balance (days)', 'Used (days)', 'Remaining (days)'], paramKeys: ['year'] },

@@ -457,3 +457,24 @@ describe('workDateForCheckIn', () => {
     expect(workDateForCheckIn(ist('2026-12-08', '04:59'), TZ, byDate)).toBe('2026-12-07');
   });
 });
+
+describe('flexible shift duration', () => {
+  const shift = { ...DAY_SHIFT, flexWindowMinutes: 0 };
+  it('moves the finish with the first punch and deducts a break only once', () => {
+    const punches = [punch('IN', '11:00'), punch('OUT', '14:00'), punch('IN', '15:00'), punch('OUT', '20:00')];
+    expect(computeAttendanceDay(day({ shift, punches }))).toMatchObject({ workedMinutes: 480, lateMinutes: 0, earlyOutMinutes: 0, status: 'PRESENT' });
+    expect(computeAttendanceDay(day({ shift: { ...shift, endMinute: 19 * 60 }, punches }))).toMatchObject({ workedMinutes: 480, earlyOutMinutes: 60 });
+  });
+
+  it('applies grace after the latest start, custom half days and overtime', () => {
+    const window = { ...shift, flexWindowMinutes: 120, halfDayPercent: 75 };
+    const calculate = (start: string, end: string) => computeAttendanceDay(day({ shift: window, punches: [punch('IN', start), punch('OUT', end)] }));
+    expect(calculate('11:10', '17:10')).toMatchObject({ lateMinutes: 0, status: 'HALF_DAY', earlyOutMinutes: 180 });
+    expect(calculate('11:11', '21:11')).toMatchObject({ lateMinutes: 11, overtimeMinutes: 30, earlyOutMinutes: 0 });
+  });
+
+  it('allows checkout across midnight and closes after sixteen hours', () => {
+    expect(dayCloseAt('2026-12-07', TZ, shift, 180, ist('2026-12-07', '22:00'))).toEqual(ist('2026-12-08', '14:00'));
+    expect(computeAttendanceDay(day({ shift, punches: [punch('IN', '22:00'), punch('OUT', '07:00', '2026-12-08')] }))).toMatchObject({ workedMinutes: 480 });
+  });
+});

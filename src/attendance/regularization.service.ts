@@ -300,7 +300,7 @@ export class RegularizationService {
     if (!day.active) {
       throw new NotActiveOnDateError();
     }
-    const range = proposedTimesRange(input.workDate, day.timezone, day.shift ?? assignment);
+    const range = proposedTimesRange(input.workDate, day.timezone, day.shift ?? assignment, new Date(input.proposedIn));
     const problem = proposedTimesProblem(new Date(input.proposedIn), new Date(input.proposedOut), now, range);
     if (problem) {
       throw new RegularizationTimesInvalidError(problem);

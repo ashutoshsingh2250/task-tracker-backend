@@ -27,6 +27,7 @@ import {
 } from './attendance-views.repository.js';
 import { MAX_REGISTER_DAYS } from './attendance-views.dto.js';
 import { SelfieStorageUnavailableError, ViewLimitError } from './attendance.errors.js';
+import { computeAttendanceDay, shiftWindow } from './attendance-day.js';
 import { PunchRepository } from './punch.repository.js';
 import { type StoredDayView, storedDayView } from './regularization.service.js';
 import { SELFIE_VIEW_TTL_SECONDS, SelfieStorage } from './selfie-storage.js';
@@ -80,6 +81,7 @@ export interface RegisterEntry extends StoredDayView {
 }
 
 export interface MyScheduleView {
+  flexible?: { requiredMinutes: number; workedMinutes: number; remainingMinutes: number; expectedOut: string | null };
   workDate: string;
   timezone: string;
   day: { status: string; firstIn: string | null; lastOut: string | null; workedMinutes: number } | null;
@@ -87,6 +89,8 @@ export interface MyScheduleView {
   shift: {
     id: string;
     name: string;
+    flexWindowMinutes: number | null;
+    halfDayPercent: number;
     startTime: string;
     endTime: string;
     breakMinutes: number;
@@ -142,9 +146,28 @@ export class AttendanceViewsService {
     return this.prisma.withTenant(ctx.tenantId, async (tx) => {
       const timezone = await this.repo.selfScheduleTimezone(tx, ctx.userId);
       if (!timezone) throw new NotFoundError('The signed-in user was not found.');
-      const workDate = localDate(this.clock.now(), timezone);
+      const now = this.clock.now();
+      const { last, closesAt } = await this.days.sessionState(tx, ctx.tenantId, ctx.userId, timezone);
+      const open = hasOpenSession(last, now, closesAt);
+      const workDate = open && last?.workDate ? fromDateColumn(last.workDate) : localDate(now, timezone);
       const { assignment, day, punches } = await this.repo.selfShiftAssignment(tx, ctx.userId, workDate);
+      const evaluation = await this.days.evaluate(tx, ctx.tenantId, ctx.userId, workDate);
+      const shift = evaluation.shift;
+      let flexible: MyScheduleView['flexible'];
+      if (shift?.flexWindowMinutes != null) {
+        const requiredMinutes = shiftWindow(workDate, timezone, shift).netMinutes;
+        // Preview an OUT without persisting it. Reuse the same pairing and minimum-break rule.
+        const preview = open ? computeAttendanceDay({
+          workDate, timezone, shift, punches: [...evaluation.punches, { type: 'OUT', occurredAt: now }],
+          active: true, holiday: false, onLeave: false, closed: false, regularizationPending: false, rejectedOnReview: false,
+        }) : evaluation.result;
+        const remainingMinutes = Math.max(0, requiredMinutes - preview.workedMinutes);
+        const first = preview.firstIn;
+        const expected = first && first.getTime() + (requiredMinutes + Math.max(shift.breakMinutes, preview.breakMinutes)) * 60_000;
+        flexible = { requiredMinutes, workedMinutes: preview.workedMinutes, remainingMinutes, expectedOut: expected ? new Date(expected).toISOString() : null };
+      }
       return {
+        ...(flexible ? { flexible } : {}),
         workDate,
         timezone,
         day: day ? { status: day.status, firstIn: day.firstIn?.toISOString() ?? null, lastOut: day.lastOut?.toISOString() ?? null, workedMinutes: day.workedMinutes } : null,
@@ -152,6 +175,8 @@ export class AttendanceViewsService {
         shift: assignment ? {
           id: assignment.shift.id,
           name: assignment.shift.name,
+          flexWindowMinutes: assignment.shift.flexWindowMinutes ?? null,
+          halfDayPercent: assignment.shift.halfDayPercent ?? 50,
           startTime: formatLocalTime(assignment.shift.startMinute),
           endTime: formatLocalTime(assignment.shift.endMinute),
           breakMinutes: assignment.shift.breakMinutes,

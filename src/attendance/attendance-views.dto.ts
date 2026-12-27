@@ -135,6 +135,12 @@ export class RegisterPage {
 }
 
 export class MyScheduleShiftResponse {
+  @ApiProperty({ type: Number, nullable: true })
+  flexWindowMinutes: number | null;
+
+  @ApiProperty()
+  halfDayPercent: number;
+
   @ApiProperty({ format: 'uuid' })
   id: string;
 
@@ -189,7 +195,17 @@ export class MySchedulePunchResponse {
 }
 
 /** The authenticated user's assigned shift for their current site-local work date. */
+export class FlexibleProgressResponse {
+  @ApiProperty() requiredMinutes: number;
+  @ApiProperty() workedMinutes: number;
+  @ApiProperty() remainingMinutes: number;
+  @ApiProperty({ type: String, nullable: true }) expectedOut: string | null;
+}
+
 export class MyScheduleResponse {
+  @ApiPropertyOptional({ type: FlexibleProgressResponse })
+  flexible?: FlexibleProgressResponse;
+
   @ApiProperty({ format: 'date' })
   workDate: string;
 

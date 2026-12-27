@@ -18,6 +18,8 @@ const GEOFENCE_SELECT = {
 const SHIFT_SELECT = {
   id: true,
   name: true,
+  flexWindowMinutes: true,
+  halfDayPercent: true,
   startMinute: true,
   endMinute: true,
   breakMinutes: true,
@@ -202,6 +204,8 @@ export class AttendanceRepository {
     data: {
       tenantId: string;
       name: string;
+      flexWindowMinutes?: number | null;
+      halfDayPercent?: number;
       startMinute: number;
       endMinute: number;
       breakMinutes: number;

@@ -145,14 +145,14 @@ export class AttendanceDayService {
     const { siteId, timezone } = await this.repo.daySite(tx, userId, workDate);
     const shift = await this.shiftFor(tx, userId, workDate, stored);
     const policy = await this.policyFor(tx, tenantId, siteId);
-    const closesAt = dayCloseAt(workDate, timezone, shift, policy.dayCloseBufferMinutes);
+    const effective = effectiveDayPunches(punches);
+    const closesAt = dayCloseAt(workDate, timezone, shift, policy.dayCloseBufferMinutes, effective.find((p) => p.type === 'IN')?.occurredAt);
     const { leaves, rejectedOnReview, ...context } = await this.repo.dayContext(tx, userId, workDate, siteId);
     const periods = await this.repo.activePeriods(tx, userId);
     const active = activeOnDate(
       periods.map((period) => ({ startedOn: localDate(period.startedAt, timezone), endedOn: period.endedAt ? localDate(period.endedAt, timezone) : null })),
       workDate,
     );
-    const effective = effectiveDayPunches(punches);
     const result = computeAttendanceDay({
       workDate,
       timezone,
@@ -173,7 +173,10 @@ export class AttendanceDayService {
     const { siteId, timezone } = await this.repo.daySite(tx, userId, workDate);
     const shift = await this.shiftFor(tx, userId, workDate, stored);
     const policy = await this.policyFor(tx, tenantId, siteId);
-    return dayCloseAt(workDate, timezone, shift, policy.dayCloseBufferMinutes);
+    const firstIn = shift?.flexWindowMinutes != null
+      ? effectiveDayPunches(await this.repo.dayPunches(tx, userId, workDate)).find((p) => p.type === 'IN')?.occurredAt
+      : null;
+    return dayCloseAt(workDate, timezone, shift, policy.dayCloseBufferMinutes, firstIn);
   }
 
   /**
