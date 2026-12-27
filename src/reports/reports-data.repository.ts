@@ -52,6 +52,9 @@ export class ReportsDataRepository {
     return tx.task.findMany({
       where: { deletedAt: null, assignee: userWhere },
       select: { assigneeId: true, completedAt: true, status: { select: { category: true } } },
+      // The first occurrence of each assignee determines the aggregate row order.
+      // Match peoplePage before trimming the extra row used for nextCursor.
+      orderBy: { assigneeId: 'asc' },
     });
   }
 
