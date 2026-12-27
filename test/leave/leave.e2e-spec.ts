@@ -124,6 +124,11 @@ describe('Leave requests', { timeout: 90_000 }, () => {
 
   beforeAll(async () => {
     t = await createTestApp();
+    // These scenarios share a single annual balance and advance the clock.
+    // Start in January if their future requests could cross New Year.
+    if (inDays(14).slice(0, 4) !== today().slice(0, 4)) {
+      t.clock.advance(zonedInstant(inDays(14), 9 * 60, TZ).getTime() - t.clock.now().getTime());
+    }
     owner = ownerClient();
     days = t.app.get(AttendanceDayService);
     tenant = await seedTenant(owner, { session: { idleMinutes: 24 * 60, absoluteHours: 30 * 24 } });
