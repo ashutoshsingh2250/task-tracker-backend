@@ -81,6 +81,6 @@ import type { Queue } from 'bullmq';
     { provide: SelfieStorage, inject: [ENV, SECRETS], useFactory: (env: Env, secrets: Secrets) => createSelfieStorage(env, secrets) },
   ],
   // RecomputeRequests.recomputeRange is how leave (deliverable 10) asks for days to be recomputed.
-  exports: [AttendancePolicyService, AttendanceDayService, RecomputeRequests],
+  exports: [ShiftAssignmentsService, AttendancePolicyService, AttendanceDayService, RecomputeRequests],
 })
 export class AttendanceModule {}

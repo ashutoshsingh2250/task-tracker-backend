@@ -61,6 +61,10 @@ export interface PersonRef {
 /** Prisma access for user administration and self-service. Every method runs inside withTenant. */
 @Injectable()
 export class UsersRepository {
+  liveShifts(tx: TenantTransaction) {
+    return tx.shift.findMany({ where: { deletedAt: null }, select: { id: true, name: true } });
+  }
+
   findUser(tx: TenantTransaction, userId: string): Promise<UserRecord | null> {
     return tx.user.findUnique({ where: { id: userId }, select: USER_SELECT });
   }

@@ -1,3 +1,4 @@
+import { createShiftViaApi } from '../support/attendance-fixtures.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '../../src/generated/prisma/client.js';
@@ -7,7 +8,7 @@ import { ownerClient } from '../database/helpers.js';
 import { auditActions, auditText, seedTenant } from '../support/auth-fixtures.js';
 import { problemType } from '../support/org-fixtures.js';
 import { placeUser, seedOrg, seedSignedInUser, signIn } from '../support/rbac-fixtures.js';
-import { apiGet, bodyOf, createTestApp, problemOf, type TestApp } from '../support/test-app.js';
+import { apiGet, apiPost, apiPatch, bodyOf, createTestApp, problemOf, type TestApp } from '../support/test-app.js';
 import { createUserViaApi, csvRow, csvText, roleAssignmentsOf, uploadCsv } from '../support/user-fixtures.js';
 
 type Signed = Awaited<ReturnType<typeof seedSignedInUser>>;
@@ -71,6 +72,47 @@ describe('User CSV import', () => {
     expect(response.headers['content-type']).toMatch(/^text\/csv/);
     expect(response.headers['content-disposition']).toMatch(/attachment; filename=".+\.csv"/);
     expect(response.text).toBe(`\uFEFF${IMPORT_COLUMNS.join(',')}\r\n`);
+  });
+
+  it('imports a shift atomically, reports it on People, and splits only future periods', async () => {
+    const name = 'Day ' + tag();
+    const id = await createShiftViaApi(t.server, admin.cookie, { name });
+    const next = await createShiftViaApi(t.server, admin.cookie);
+    const address = email();
+    const content = csvText([csvRow({ email: address, name: 'Test Shift', shift: name, effectiveFrom: '2020-01-01' })]);
+    const plan = await dryRun(content);
+    expect(plan.errors).toEqual([]);
+    expect(plan.plan[0]).toMatchObject({ shift: { id, name }, effectiveFrom: '2020-01-01' });
+    expect((await apply(content, plan.planId!)).status).toBe(201);
+    const [user] = await usersWithEmails([address]);
+    const empty = await apiGet(t.server, '/users').query({ q: address, shift: 'unassigned' }).set('Cookie', admin.cookie).expect(200);
+    expect(bodyOf<{ items: unknown[] }>(empty).items).toEqual([]);
+    const list = await apiGet(t.server, '/users').query({ q: address, shift: id }).set('Cookie', admin.cookie).expect(200);
+    expect(bodyOf<{ items: { currentShift: unknown }[] }>(list).items[0].currentShift).toMatchObject({ id, name, startMinute: 540, endMinute: 1080 });
+    await apiPatch(t.server, '/users/' + user.id).set('Cookie', admin.cookie).send({ shiftId: next, effectiveFrom: '2030-02-01' }).expect(200);
+    const rows = await runInTenant(owner, tenant.id, tx => tx.shiftAssignment.findMany({ where: { userId: user.id }, orderBy: { startDate: 'asc' } }));
+    expect(rows.map(r => r.shiftId)).toEqual([id, next]);
+    expect(rows[0].endDate?.toISOString().slice(0, 10)).toBe('2030-01-31');
+    await apiPatch(t.server, '/users/' + user.id).set('Cookie', admin.cookie)
+      .send({ name: 'Must roll back', shiftId: id, effectiveFrom: '2030-02-01' }).expect(409);
+    expect((await usersWithEmails([address]))[0].name).toBe('Test Shift');
+  });
+
+  it('accepts legacy CSV and rejects invalid or foreign shift assignments', async () => {
+    const legacy = csvText([csvRow({ email: email(), name: 'Legacy' }).slice(0, 10)], IMPORT_COLUMNS.slice(0, 10));
+    expect((await dryRun(legacy)).errors).toEqual([]);
+    const other = await seedTenant(owner);
+    const foreign = await seedSignedInUser(owner, t.server, other, 'TENANT_ADMIN');
+    const shiftId = await createShiftViaApi(t.server, foreign.cookie);
+    const address = email();
+    const bad = await dryRun(csvText([csvRow({ email: address, name: 'Bad', shift: shiftId, effectiveFrom: '2030-02-30' })]));
+    expect(bad.errors.map(error => error.column)).toEqual(['shift', 'effectiveFrom']);
+    await apiPost(t.server, '/users').set('Cookie', admin.cookie)
+      .send({ name: 'Bad', email: address, shiftId, effectiveFrom: '2030-01-01' }).expect(400);
+    expect(await usersWithEmails([address])).toEqual([]);
+    const local = await createShiftViaApi(t.server, admin.cookie);
+    const person = await createUserViaApi(t.server, admin.cookie, { shiftId: local, effectiveFrom: '2030-01-01' });
+    expect(await runInTenant(owner, tenant.id, tx => tx.shiftAssignment.count({ where: { userId: person.id, shiftId: local } }))).toBe(1);
   });
 
   it('checks a file without creating anyone, then applies it: invited users with the Employee role, invitations, and audits', async () => {

@@ -248,6 +248,19 @@ export class AttendanceRepository {
    * two assignments for one user are checked for overlap one after the other. NO KEY UPDATE leaves foreign-key
    * inserts that reference the users (KEY SHARE) unblocked. Unknown ids are left out.
    */
+  currentShifts(tx: TenantTransaction, ids: string[] | null, now: Date, shiftId?: string) {
+    return tx.$queryRaw<{ userId: string; id: string; name: string; startMinute: number; endMinute: number }[]>`
+      SELECT a."userId", h.id, h.name, h."startMinute", h."endMinute"
+      FROM shift_assignments a JOIN shifts h ON h.id = a."shiftId"
+      JOIN users u ON u.id = a."userId" JOIN tenants t ON t.id = a."tenantId"
+      LEFT JOIN sites s ON s.id = u."siteId" AND s."deletedAt" IS NULL
+      WHERE h."deletedAt" IS NULL
+      ${ids ? Prisma.sql`AND a."userId" = ANY(${ids}::uuid[])` : Prisma.empty}
+      ${shiftId ? Prisma.sql`AND h.id = ${shiftId}::uuid` : Prisma.empty}
+      AND (${now}::timestamptz AT TIME ZONE COALESCE(s.timezone, t.timezone))::date
+        BETWEEN a."startDate" AND COALESCE(a."endDate", 'infinity'::date)`;
+  }
+
   lockUsers(tx: TenantTransaction, userIds: readonly string[]): Promise<LockedUser[]> {
     return tx.$queryRaw<LockedUser[]>`
       SELECT locked.id::text AS id, locked.status::text AS status, COALESCE(s.timezone, t.timezone) AS timezone

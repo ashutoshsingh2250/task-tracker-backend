@@ -1,3 +1,6 @@
+import { isCalendarDate } from '../../attendance/attendance-rules.js';
+import { ShiftAssignmentsService } from '../../attendance/shift-assignments.service.js';
+import { ScopeService } from '../../rbac/scope.service.js';
 import { Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AuthContext, RequestMeta } from '../../auth/auth-context.js';
@@ -16,7 +19,7 @@ import { UsersService } from '../users.service.js';
 import { CsvFormatError, decodeUtf8, parseCsv, toCsv } from './csv.js';
 
 /** The template's header row. The header must match it exactly, in this order. */
-export const IMPORT_COLUMNS = ['email', 'name', 'employeeCode', 'phone', 'site', 'department', 'team', 'manager', 'locale', 'timezone'] as const;
+export const IMPORT_COLUMNS = ['email', 'name', 'employeeCode', 'phone', 'site', 'department', 'team', 'manager', 'locale', 'timezone', 'shift', 'effectiveFrom'] as const;
 export type ImportColumn = (typeof IMPORT_COLUMNS)[number];
 
 export const IMPORT_MAX_BYTES = 2 * 1024 * 1024;
@@ -50,6 +53,7 @@ export interface UploadedCsv {
 
 interface ImportRow {
   line: number;
+  width: number;
   raw: string[];
   cells: Record<ImportColumn, string>;
 }
@@ -61,6 +65,7 @@ interface ParsedImport {
 
 interface Validated {
   errors: ImportRowErrorResponse[];
+  assignments: { userId: string; shiftId: string; effectiveFrom: string }[];
   drafts: UserDraft[];
   plan: ImportPlanRowResponse[];
 }
@@ -95,7 +100,8 @@ export function parseImportFile(file: UploadedCsv | undefined): ParsedImport {
     throw error;
   }
   const [header, ...data] = records;
-  if (!header || header.cells.map((cell) => cell.trim()).join(',') !== IMPORT_COLUMNS.join(',')) {
+  const width = header?.cells.length;
+  if (!header || ![10, IMPORT_COLUMNS.length].includes(width) || header.cells.some((cell, i) => cell.trim() !== IMPORT_COLUMNS[i])) {
     throw fileError(`The first row must be exactly: ${IMPORT_COLUMNS.join(',')}. Download the template to start.`);
   }
   if (data.length === 0) {
@@ -108,6 +114,7 @@ export function parseImportFile(file: UploadedCsv | undefined): ParsedImport {
     sha256: createHash('sha256').update(file.buffer).digest('hex'),
     rows: data.map((record) => ({
       line: record.line,
+      width,
       raw: record.cells,
       cells: Object.fromEntries(IMPORT_COLUMNS.map((column, i) => [column, (record.cells[i] ?? '').trim()])) as Record<ImportColumn, string>,
     })),
@@ -178,6 +185,8 @@ export class UserImportService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly repo: UsersRepository,
+    private readonly shifts: ShiftAssignmentsService,
+    private readonly scope: ScopeService,
     private readonly writer: UserWriter,
     private readonly users: UsersService,
     private readonly clock: Clock,
@@ -265,6 +274,7 @@ export class UserImportService {
         }
         await this.repo.clearExpiredImportHashes(tx, now);
         await this.writer.insert(tx, ctx, result.drafts, { source: 'import', importId: planId }, meta);
+        await this.shifts.assignProfiles(tx, ctx, access, meta, result.assignments);
         await writeAudit(tx, {
           tenantId: ctx.tenantId,
           actorType: 'USER',
@@ -304,6 +314,9 @@ export class UserImportService {
     const errors: ImportRowErrorResponse[] = [];
     const add = (row: number, column: string, message: string) => errors.push({ row, column, message });
 
+    const canAssign = access.has('attendance:configure');
+    const shifts = new UnitIndex(canAssign && parsed.rows.some(row => row.cells.shift)
+      ? await this.repo.liveShifts(tx) : [], 'shift');
     const sites = new UnitIndex(await this.repo.liveSites(tx), 'site');
     const departments = new UnitIndex(await this.repo.liveDepartments(tx), 'department');
     const teams = new UnitIndex(await this.repo.liveTeams(tx), 'team');
@@ -315,8 +328,8 @@ export class UserImportService {
     const candidates: { line: number; draft: UserDraft; refs: Omit<ImportPlanRowResponse, 'row' | 'email' | 'name'> }[] = [];
     for (const row of parsed.rows) {
       const before = errors.length;
-      if (row.raw.length !== IMPORT_COLUMNS.length) {
-        add(row.line, 'row', `Expected ${IMPORT_COLUMNS.length} cells, found ${row.raw.length}. Quote cells that contain commas.`);
+      if (row.raw.length !== row.width) {
+        add(row.line, 'row', `Expected ${row.width} cells, found ${row.raw.length}. Quote cells that contain commas.`);
         continue;
       }
       const take = <T>(column: ImportColumn, result: FieldResult<T>): T => {
@@ -337,6 +350,16 @@ export class UserImportService {
       const manager = take('manager', resolvePerson(cells.manager, people));
       const locale = take('locale', cleanLocale(cells.locale));
       const timezone = take('timezone', cleanTimezone(cells.timezone));
+      const shift = canAssign ? take('shift', shifts.resolve(cells.shift)) : null;
+      if (cells.shift && !canAssign) add(row.line, 'shift', 'You cannot assign shifts.');
+      if (cells.shift && !isCalendarDate(cells.effectiveFrom)) add(row.line, 'effectiveFrom', 'Use a valid first work date (YYYY-MM-DD).');
+      if (!cells.shift && cells.effectiveFrom) add(row.line, 'shift', 'Choose a shift for this first work date.');
+      if (shift && errors.length === before) {
+        const { placement } = await this.scope.resolvePlacement(tx, randomUUID(), {
+          siteId: site?.id ?? null, departmentId: department?.id ?? null, teamId: team?.id ?? null,
+        });
+        if (!this.scope.placementInScope(access, 'attendance:configure', placement)) add(row.line, 'shift', 'You cannot assign shifts for this placement.');
+      }
       if (errors.length > before) {
         continue;
       }
@@ -355,7 +378,7 @@ export class UserImportService {
           teamId: team?.id ?? null,
           managerId: manager?.id ?? null,
         },
-        refs: { site, department, team, manager },
+        refs: { site, department, team, manager, ...(shift ? { shift, effectiveFrom: cells.effectiveFrom } : {}) },
       });
     }
 
@@ -365,6 +388,8 @@ export class UserImportService {
     errors.sort((a, b) => a.row - b.row || IMPORT_COLUMNS.indexOf(a.column as ImportColumn) - IMPORT_COLUMNS.indexOf(b.column as ImportColumn));
     return {
       errors,
+      assignments: candidates.flatMap(({ draft, refs }) => refs.shift && refs.effectiveFrom
+        ? [{ userId: draft.id, shiftId: refs.shift.id, effectiveFrom: refs.effectiveFrom }] : []),
       drafts: candidates.map((c) => c.draft),
       plan: candidates.map((c) => ({ row: c.line, email: c.draft.email, name: c.draft.name, ...c.refs })),
     };

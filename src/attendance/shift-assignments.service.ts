@@ -8,7 +8,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { invalidField, requireSomeField } from '../org/org-common.js';
 import { PrismaService, type TenantTransaction } from '../prisma/prisma.service.js';
 import type { Access } from '../rbac/access.js';
-import { NotFoundError } from '../rbac/rbac.errors.js';
+import { NotFoundError, PermissionDeniedError } from '../rbac/rbac.errors.js';
 import { ScopeService } from '../rbac/scope.service.js';
 import { auditAttendanceChange, auditAttendanceChanges, auditSnapshot } from './attendance-common.js';
 import { fromDateColumn, isCalendarDate, toDateColumn } from './attendance-rules.js';
@@ -185,6 +185,81 @@ export class ShiftAssignmentsService {
     if (requested) {
       await this.recompute.nudge(tenantId);
     }
+    return result;
+  }
+
+  /** Profile and import writes run inside the caller's tenant transaction. */
+  async assignProfiles(tx: TenantTransaction, ctx: AuthContext, access: Access, meta: RequestMeta,
+    changes: { userId: string; shiftId: string; effectiveFrom: string }[], editing = false) {
+    if (!changes.length) return;
+    if (!access.has('attendance:configure')) throw new PermissionDeniedError('You cannot assign shifts.');
+    const ids = changes.map(change => change.userId);
+    for (const id of [...new Set(changes.map(change => change.shiftId))].sort()) {
+      if (!await this.repo.lockShift(tx, id, 'share')) throw invalidField('shiftId', 'Choose an active shift.');
+    }
+    const users = new Map((await this.repo.lockUsers(tx, ids)).map(user => [user.id, user]));
+    const allowed = await this.scope.usersInScope(tx, access, 'attendance:configure', ids);
+    const outside = ids.filter(id => !allowed.has(id));
+    if (outside.length) throw new AssigneesOutOfScopeError(outside);
+    const rows = [];
+    for (const { userId, shiftId, effectiveFrom } of changes) {
+      const user = users.get(userId);
+      if (!user || user.status === 'DEACTIVATED') throw invalidField('shiftId', 'Choose an active or invited person.');
+      if (!isCalendarDate(effectiveFrom)) throw invalidField('effectiveFrom', 'Enter a valid work date.');
+      const startDate = toDateColumn(effectiveFrom);
+      let endDate: Date | null = null;
+      if (editing) {
+        const today = localDate(this.clock.now(), user.timezone);
+        if (effectiveFrom < today) throw invalidField('effectiveFrom', 'Choose today or a future work date.');
+        const [next] = await this.repo.findOverlaps(tx, [userId], startDate, null);
+        if (next) {
+          if (next.startDate <= startDate && next.shiftId === shiftId) continue;
+          if (next.startDate.getTime() === startDate.getTime() || (next.startDate < startDate && effectiveFrom === today)) {
+            throw new ShiftAssignmentOverlapError([conflictView(next)]);
+          }
+          if (next.startDate < startDate) {
+            // Split the current period, preserving its original end and later schedules.
+            endDate = next.endDate;
+            const before = assignmentView((await this.repo.findAssignment(tx, next.id))!);
+            const after = assignmentView(await this.repo.updateAssignment(tx, next.id, {
+              startDate: next.startDate, endDate: new Date(startDate.getTime() - 86400000),
+            }));
+            await auditAttendanceChange(tx, ctx, meta, {
+              action: 'shift_assignment.updated', entityType: 'ShiftAssignment', entityId: next.id,
+              before: auditSnapshot(before), after: auditSnapshot(after),
+            });
+          } else endDate = new Date(next.startDate.getTime() - 86400000);
+        }
+        await this.recompute.recomputeRange(tx, ctx.tenantId, userId, effectiveFrom, dateOrNull(endDate) ?? OPEN_END, 'shift_assignment.created');
+      }
+      rows.push({ id: randomUUID(), tenantId: ctx.tenantId, userId, shiftId, startDate, endDate });
+    }
+    if (!rows.length) return;
+    await this.repo.createAssignments(tx, rows);
+    const created = await this.repo.findAssignments(tx, rows.map(row => row.id));
+    await auditAttendanceChanges(tx, ctx, meta, created.map(record => ({
+      action: 'shift_assignment.created', entityType: 'ShiftAssignment' as const,
+      entityId: record.id, after: auditSnapshot(assignmentView(record)),
+    })));
+  }
+
+  async peopleFilter(tx: TenantTransaction, access: Access, filter: string): Promise<Prisma.UserWhereInput> {
+    if (!access.has('attendance:read')) throw new PermissionDeniedError('You cannot view shift assignments.');
+    const scope = await this.scope.userWhere(tx, access, 'attendance:read');
+    const unassigned = filter.toLowerCase() === 'unassigned';
+    const rows = await this.repo.currentShifts(tx, null, this.clock.now(), unassigned ? undefined : filter);
+    const ids = rows.map(row => row.userId);
+    return { AND: [scope, { id: unassigned ? { notIn: ids } : { in: ids } }] };
+  }
+
+  async currentForPeople(tx: TenantTransaction, access: Access, ids: string[]) {
+    const result = new Map<string, { id: string; name: string; startMinute: number; endMinute: number } | null>();
+    if (!access.has('attendance:read') || !ids.length) return result;
+    const allowed = await this.scope.usersInScope(tx, access, 'attendance:read', ids);
+    for (const id of allowed) result.set(id, null);
+    if (!allowed.size) return result;
+    const rows = await this.repo.currentShifts(tx, [...allowed], this.clock.now());
+    for (const { userId, ...shift } of rows) result.set(userId, shift);
     return result;
   }
 

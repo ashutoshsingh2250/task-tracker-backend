@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsIn, IsOptional, IsString, IsUUID, MaxLength, ValidateIf } from 'class-validator';
+import { IsEnum, IsIn, Matches, IsOptional, IsString, IsUUID, MaxLength, ValidateIf } from 'class-validator';
 import { PageQueryDto } from '../common/pagination.js';
 import { UserStatus } from '../generated/prisma/enums.js';
 import { LOCALES } from './user-fields.js';
@@ -10,7 +10,20 @@ const MAX_INPUT = 300;
 const definedOnly = (_object: unknown, value: unknown) => value !== undefined;
 const presentOnly = (_object: unknown, value: unknown) => value !== undefined && value !== null;
 
-export class CreateUserDto {
+class ProfileShiftDto {
+  @ApiPropertyOptional({ format: 'uuid', description: 'Assign this shift with attendance:configure.' })
+  @ValidateIf(definedOnly)
+  @IsUUID()
+  shiftId?: string;
+
+  @ApiPropertyOptional({ format: 'date', description: 'First work date for shiftId.' })
+  @ValidateIf(definedOnly)
+  @IsString()
+  @MaxLength(10)
+  effectiveFrom?: string;
+}
+
+export class CreateUserDto extends ProfileShiftDto {
   @ApiProperty({ example: 'new.person@example.com', description: 'Stored lowercased; unique in the tenant.' })
   @IsString()
   @MaxLength(MAX_INPUT)
@@ -66,7 +79,7 @@ export class CreateUserDto {
 }
 
 /** Status changes go through deactivate and reactivate. Roles go through the admin role endpoints. */
-export class UpdateUserDto {
+export class UpdateUserDto extends ProfileShiftDto {
   @ApiPropertyOptional({ example: 'new.person@example.com' })
   @ValidateIf(definedOnly)
   @IsString()
@@ -150,6 +163,11 @@ export class UpdateMeDto {
 }
 
 export class ListUsersQueryDto extends PageQueryDto {
+  @ApiPropertyOptional({ description: 'Current shift UUID or unassigned, within attendance read scope.' })
+  @IsOptional()
+  @Matches(/^(?:unassigned|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i)
+  shift?: string;
+
   @ApiPropertyOptional({ enum: UserStatus, enumName: 'UserStatus' })
   @IsOptional()
   @IsEnum(UserStatus)
@@ -225,7 +243,18 @@ export class UnitRefResponse {
 }
 
 /** view tells which projection this is. Fields marked "full" are absent from the limited projection. */
+export class CurrentShiftResponse extends UnitRefResponse {
+  @ApiProperty()
+  startMinute: number;
+
+  @ApiProperty()
+  endMinute: number;
+}
+
 export class UserResponse {
+  @ApiPropertyOptional({ type: CurrentShiftResponse, nullable: true, description: 'Current work date, list only and only in attendance read scope.' })
+  currentShift?: CurrentShiftResponse | null;
+
   @ApiProperty({ enum: ['full', 'limited'] })
   view: 'full' | 'limited';
 
@@ -401,6 +430,12 @@ export class ImportRowErrorResponse {
 }
 
 export class ImportPlanRowResponse {
+  @ApiPropertyOptional({ type: UnitRefResponse })
+  shift?: UnitRefResponse;
+
+  @ApiPropertyOptional({ format: 'date' })
+  effectiveFrom?: string;
+
   @ApiProperty()
   row: number;
 

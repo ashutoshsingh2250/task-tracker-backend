@@ -1,3 +1,5 @@
+import { ShiftAssignmentsService } from '../attendance/shift-assignments.service.js';
+import { RecomputeRequests } from '../attendance/recompute-requests.service.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { AuthContext, RequestMeta } from '../auth/auth-context.js';
@@ -95,6 +97,8 @@ export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly repo: UsersRepository,
+    private readonly shifts: ShiftAssignmentsService,
+    private readonly recompute: RecomputeRequests,
     private readonly writer: UserWriter,
     private readonly scope: ScopeService,
     private readonly roles: RolesService,
@@ -104,6 +108,14 @@ export class UsersService {
     private readonly invitations: InvitationDispatcher,
     private readonly clock: Clock,
   ) {}
+
+  private profileShift(userId: string, input: CreateUserDto | UpdateUserDto) {
+    if (input.shiftId === undefined && input.effectiveFrom === undefined) return [];
+    if (!input.shiftId || !input.effectiveFrom) {
+      throw new RequestValidationError([{ field: 'effectiveFrom', messages: ['Choose a shift and its first work date together.'] }]);
+    }
+    return [{ userId, shiftId: input.shiftId, effectiveFrom: input.effectiveFrom }];
+  }
 
   async create(ctx: AuthContext, access: Access, input: CreateUserDto, meta: RequestMeta): Promise<FullUserView> {
     const fields = new FieldCollector();
@@ -124,6 +136,7 @@ export class UsersService {
     const user = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
       throwIssues(await this.writer.check(tx, access, [draft]));
       await this.writer.insert(tx, ctx, [draft], { source: 'api' }, meta);
+      await this.shifts.assignProfiles(tx, ctx, access, meta, this.profileShift(draft.id, input));
       return (await this.repo.findUser(tx, draft.id))!;
     });
     await this.sendInvitations(ctx.tenantId, [draft.id]);
@@ -153,6 +166,7 @@ export class UsersService {
       const writable = access.has('users:write') ? await this.scope.userWhere(tx, access, 'users:write') : null;
       const fullOnly = (clause: Prisma.UserWhereInput): Prisma.UserWhereInput => (writable ? { AND: [clause, writable] } : { id: { in: [] } });
       const and: Prisma.UserWhereInput[] = [readable, afterNameCursor(page.after)];
+      if (query.shift) and.push(fullOnly(await this.shifts.peopleFilter(tx, access, query.shift)));
       if (query.status) and.push({ status: query.status });
       if (query.siteId) and.push({ siteId: query.siteId });
       if (query.teamId) and.push({ teamId: query.teamId });
@@ -172,12 +186,17 @@ export class UsersService {
       }
       const rows = await this.repo.listUsers(tx, { AND: and }, page.limit + 1);
       const full = await this.scope.usersInScope(tx, access, 'users:write', rows.slice(0, page.limit).map((row) => row.id));
-      return toPage(rows, page.limit, (row) => (full.has(row.id) ? fullView(row) : limitedView(row)));
+      const shifts = await this.shifts.currentForPeople(tx, access, [...full]);
+      return toPage(rows, page.limit, (row) => ({
+        ...(full.has(row.id) ? fullView(row) : limitedView(row)),
+        ...(shifts.has(row.id) ? { currentShift: shifts.get(row.id) } : {}),
+      }));
     });
   }
 
   async update(ctx: AuthContext, access: Access, userId: string, input: UpdateUserDto, meta: RequestMeta): Promise<FullUserView> {
-    if (UPDATE_FIELDS.every((field) => input[field] === undefined)) {
+    const assignments = this.profileShift(userId, input);
+    if (!assignments.length && UPDATE_FIELDS.every((field) => input[field] === undefined)) {
       throw new RequestValidationError([{ field: 'name', messages: [`Send at least one of: ${UPDATE_FIELDS.join(', ')}.`] }]);
     }
     const fields = new FieldCollector();
@@ -193,7 +212,7 @@ export class UsersService {
     }
     fields.throwIfAny();
 
-    return this.prisma.withTenant(ctx.tenantId, async (tx) => {
+    const result = await this.prisma.withTenant(ctx.tenantId, async (tx) => {
       await this.scope.assertUser(tx, access, 'users:write', userId);
       const current = await this.repo.findUser(tx, userId);
       if (!current) {
@@ -203,6 +222,7 @@ export class UsersService {
       const next: Editable = { ...before, ...changes };
       const changed = changedFields({ ...before, status: current.status }, { ...next, status: current.status });
       if (changed.length === 0) {
+        await this.shifts.assignProfiles(tx, ctx, access, meta, assignments, true);
         return fullView(current);
       }
       if (changed.includes('email') || changed.includes('phone')) {
@@ -242,8 +262,11 @@ export class UsersService {
         after: { ...snapshotOf(updated), changed },
         meta,
       });
+      await this.shifts.assignProfiles(tx, ctx, access, meta, assignments, true);
       return fullView(updated);
     });
+    if (assignments.length) await this.recompute.nudge(ctx.tenantId);
+    return result;
   }
 
   /**
