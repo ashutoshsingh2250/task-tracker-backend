@@ -37,7 +37,7 @@ const TASK_SELECT = {
 export type TaskRecord = Prisma.TaskGetPayload<{ select: typeof TASK_SELECT }>;
 
 /** A task in a list or board: no description. */
-export interface TaskSummaryRow {
+export interface TaskSummaryRow extends TaskPeople {
   id: string;
   title: string;
   statusId: string;
@@ -146,6 +146,7 @@ export interface BoardCursor {
 }
 
 export interface ActivityRow {
+  actor: { name: string } | null;
   id: string;
   type: TaskActivityType;
   actorId: string | null;
@@ -199,7 +200,31 @@ export interface AttachmentRow {
   updatedAt: Date;
 }
 
+export interface TaskPeople {
+  assigneeName: string | null;
+  assignedByName: string | null;
+  automaticAssignment: boolean;
+}
+
+// Resolve only the people attached to visible tasks, including inactive accounts.
+// Match the recorded destination to disambiguate changes with identical timestamps.
+const PEOPLE_COLUMNS = Prisma.sql`
+  recipient.name AS "assigneeName", assigned.name AS "assignedByName",
+  COALESCE(assigned.automatic, false) AS "automaticAssignment"`;
+const PEOPLE_JOINS = Prisma.sql`
+  LEFT JOIN users recipient ON recipient.id = t."assigneeId" AND recipient."tenantId" = t."tenantId"
+  LEFT JOIN LATERAL (
+    SELECT actor.name, a."actorId" IS NULL AS automatic
+    FROM task_activities a
+    LEFT JOIN users actor ON actor.id = a."actorId" AND actor."tenantId" = a."tenantId"
+    WHERE a."tenantId" = t."tenantId" AND a."taskId" = t.id AND t."assigneeId" IS NOT NULL
+      AND a.type IN ('ASSIGNED', 'CREATED')
+      AND (a.type = 'CREATED' OR a.data->'changes' @> jsonb_build_array(jsonb_build_object('field', 'assigneeId', 'to', t."assigneeId"::text)))
+    ORDER BY a."createdAt" DESC, (a.type = 'ASSIGNED') DESC, a.id DESC LIMIT 1
+  ) assigned ON true`;
+
 const SUMMARY_COLUMNS = Prisma.sql`
+  ${PEOPLE_COLUMNS},
   t.id::text AS id, t.title, t."statusId"::text AS "statusId", s.name AS "statusName", s.category::text AS category,
   t.priority::text AS priority, t."assigneeId"::text AS "assigneeId", t."creatorId"::text AS "creatorId", t."parentId"::text AS "parentId",
   t."startAt", t."dueAt", t."completedAt", t."recurrenceRule", t."recurrenceTimeZone", t."recurrenceSourceId", t."recurrenceDate", t."lastReminderLocalDate", t."sortOrder", t.version, t."deletedAt", t."createdAt", t."updatedAt"`;
@@ -207,6 +232,12 @@ const SUMMARY_COLUMNS = Prisma.sql`
 /** Prisma access for tasks, statuses, watchers, and activity (deliverable 9a). Every method runs inside withTenant. */
 @Injectable()
 export class TasksRepository {
+  async taskPeople(tx: TenantTransaction, id: string): Promise<TaskPeople> {
+    const [people] = await tx.$queryRaw<TaskPeople[]>`
+      SELECT ${PEOPLE_COLUMNS} FROM tasks t ${PEOPLE_JOINS} WHERE t.id = ${id}::uuid`;
+    return people;
+  }
+
   // Caller holds the task row lock, including while recording a first delivery.
   async hasReceipt(tx: TenantTransaction, actorId: string, taskId: string, action: string, receipt: { retryKey: string; retryDigest: string }): Promise<boolean> {
     const row = await tx.auditLog.findFirst({
@@ -488,7 +519,7 @@ export class TasksRepository {
       where: { taskId, ...(after ? { OR: [{ createdAt: { lt: after.createdAt } }, { createdAt: after.createdAt, id: { lt: after.id } }] } : {}) },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,
-      select: { id: true, type: true, actorId: true, data: true, createdAt: true },
+      select: { id: true, type: true, actorId: true, actor: { select: { name: true } }, data: true, createdAt: true },
     });
   }
 
@@ -503,6 +534,7 @@ export class TasksRepository {
     return tx.$queryRaw<TaskSummaryRow[]>`
       SELECT ${SUMMARY_COLUMNS}
       FROM tasks t JOIN task_statuses s ON s.id = t."statusId"
+      ${PEOPLE_JOINS}
       WHERE ${Prisma.join(conditions, ' AND ')}
       ORDER BY ${listOrder(sort)}
       LIMIT ${limit + 1}`;
@@ -517,6 +549,7 @@ export class TasksRepository {
     return tx.$queryRaw<TaskSummaryRow[]>`
       SELECT ${SUMMARY_COLUMNS}
       FROM tasks t JOIN task_statuses s ON s.id = t."statusId"
+      ${PEOPLE_JOINS}
       WHERE ${Prisma.join(conditions, ' AND ')}
       ORDER BY t."sortOrder", t.id
       LIMIT ${limit + 1}`;

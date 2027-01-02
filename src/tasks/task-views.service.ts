@@ -24,6 +24,7 @@ export interface TaskActivityView {
   id: string;
   type: TaskActivityType;
   actorId: string | null;
+  actorName: string | null;
   changes: FieldChange[];
   userId?: string;
   watcher?: 'added' | 'removed';
@@ -204,6 +205,7 @@ function activityView(row: ActivityRow): TaskActivityView {
     id: row.id,
     type: row.type,
     actorId: row.actorId,
+    actorName: row.actor?.name ?? null,
     changes: data.changes ?? [],
     ...(data.userId ? { userId: data.userId } : {}),
     ...(data.watcher ? { watcher: data.watcher } : {}),

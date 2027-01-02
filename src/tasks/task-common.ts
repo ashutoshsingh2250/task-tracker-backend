@@ -4,7 +4,7 @@ import type { Prisma, TaskActivityType } from '../generated/prisma/client.js';
 import type { TenantTransaction } from '../prisma/prisma.service.js';
 import type { FieldChange, TaskFields } from './task-rules.js';
 import { isOverdue } from './task-rules.js';
-import type { StatusRecord, TaskRecord, TaskSummaryRow } from './tasks.repository.js';
+import type { StatusRecord, TaskPeople, TaskRecord, TaskSummaryRow } from './tasks.repository.js';
 
 export interface TaskStatusView {
   id: string;
@@ -16,7 +16,7 @@ export interface TaskStatusView {
   updatedAt: string;
 }
 
-export interface TaskSummaryView {
+export interface TaskSummaryView extends TaskPeople {
   id: string;
   title: string;
   status: { id: string; name: string; category: StatusRecord['category'] };
@@ -75,6 +75,9 @@ export function summaryView(row: TaskSummaryRow, now: Date): TaskSummaryView {
     status: { id: row.statusId, name: row.statusName, category: row.category },
     priority: row.priority,
     assigneeId: row.assigneeId,
+    assigneeName: row.assigneeName,
+    assignedByName: row.assignedByName,
+    automaticAssignment: row.automaticAssignment,
     creatorId: row.creatorId,
     parentId: row.parentId,
     startAt: iso(row.startAt),
@@ -92,7 +95,7 @@ export function summaryView(row: TaskSummaryRow, now: Date): TaskSummaryView {
   };
 }
 
-export function taskView(task: TaskRecord, extra: { subtaskCount: number; openSubtaskCount: number; watching: boolean }, now: Date): TaskView {
+export function taskView(task: TaskRecord, extra: TaskPeople & { subtaskCount: number; openSubtaskCount: number; watching: boolean }, now: Date): TaskView {
   return {
     id: task.id,
     title: task.title,

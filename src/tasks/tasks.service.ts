@@ -528,6 +528,7 @@ export class TasksService {
     return taskView(
       task,
       {
+        ...await this.repo.taskPeople(tx, task.id),
         subtaskCount: await this.repo.countLiveSubtasks(tx, task.id),
         openSubtaskCount: await this.repo.countOpenSubtasks(tx, task.id),
         watching: await this.repo.isWatching(tx, task.id, viewerId),

@@ -36,6 +36,21 @@ export type AuditRecord = Prisma.AuditLogGetPayload<{ select: typeof AUDIT_SELEC
 
 @Injectable()
 export class AuditRepository {
+  async taskPeople(tx: TenantTransaction, records: AuditRecord[]) {
+    const ids = new Set<string>();
+    for (const row of records) {
+      if (row.entityType !== 'Task') continue;
+      if (row.actorType === 'USER' && row.actorId) ids.add(row.actorId);
+      for (const snapshot of [row.before, row.after]) {
+        if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) && typeof snapshot.assigneeId === 'string') {
+          ids.add(snapshot.assigneeId);
+        }
+      }
+    }
+    const users = ids.size ? await tx.user.findMany({ where: { id: { in: [...ids] } }, select: { id: true, name: true } }) : [];
+    return Object.fromEntries(users.map(user => [user.id, user.name]));
+  }
+
   list(tx: TenantTransaction, filters: AuditFilters, limit: number, after: AuditCursor | null): Promise<AuditRecord[]> {
     return tx.auditLog.findMany({
       where: { ...auditWhere(filters), ...(after ? { OR: [

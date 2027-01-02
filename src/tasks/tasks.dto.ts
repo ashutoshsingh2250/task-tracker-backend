@@ -364,6 +364,15 @@ export class TaskStatusRefResponse {
 }
 
 export class TaskSummaryResponse {
+  @ApiPropertyOptional({ type: String, nullable: true })
+  assigneeName?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Actor of the current assignment, including a reassignment.' })
+  assignedByName?: string | null;
+
+  @ApiPropertyOptional()
+  automaticAssignment?: boolean;
+
   @ApiProperty({ format: 'uuid' })
   id: string;
 
@@ -485,6 +494,9 @@ export class FieldChangeResponse {
 }
 
 export class TaskActivityResponse {
+  @ApiPropertyOptional({ type: String, nullable: true })
+  actorName?: string | null;
+
   @ApiProperty({ format: 'uuid' })
   id: string;
 

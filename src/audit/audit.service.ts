@@ -40,6 +40,7 @@ export class AuditService {
       const last = page.at(-1);
       return {
         items: page.map(auditView),
+        taskPeople: await this.repo.taskPeople(tx, page),
         nextCursor: hasMore && last ? encodeAuditCursor(last) : null,
       };
     });

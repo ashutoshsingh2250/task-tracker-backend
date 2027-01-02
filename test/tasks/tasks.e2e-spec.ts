@@ -8,6 +8,7 @@ import { allPages, createTask, type Page, statusIds, type TaskBody, taskTitle, t
 import { apiDelete, apiGet, apiPatch, apiPost, bodyOf, createTestApp, problemOf, type TestApp } from '../support/test-app.js';
 
 interface Person {
+  name: string;
   id: string;
   cookie: string;
 }
@@ -31,7 +32,7 @@ describe('Tasks', () => {
     if (teamId) {
       await placeUser(owner, tenant.id, seeded.user.id, { teamId });
     }
-    return { id: seeded.user.id, cookie: seeded.cookie };
+    return { name: seeded.user.name, id: seeded.user.id, cookie: seeded.cookie };
   }
 
   beforeAll(async () => {
@@ -110,7 +111,7 @@ describe('Tasks', () => {
       expect(problemOf(await apiPost(t.server, '/tasks').set('Cookie', emp1.cookie).send({ title: 'Hand off', assigneeId: emp3.id }).expect(403)).type).toMatch(/permission-denied$/);
 
       const assigned = await createTask(t.server, manager.cookie, { assigneeId: emp1.id });
-      expect(assigned).toMatchObject({ assigneeId: emp1.id, creatorId: manager.id });
+      expect(assigned).toMatchObject({ assigneeId: emp1.id, creatorId: manager.id, assigneeName: emp1.name, assignedByName: manager.name });
       const watchers = bodyOf<Page<{ userId: string }>>(await apiGet(t.server, `/tasks/${assigned.id}/watchers`).set('Cookie', manager.cookie).expect(200));
       expect(watchers.items.map((w) => w.userId).sort()).toEqual([emp1.id, manager.id].sort());
 
@@ -155,6 +156,14 @@ describe('Tasks', () => {
       await get(manager, task.id).expect(200);
       const reassigned = bodyOf<TaskBody>(await patch(admin, task.id, { version: 1, assigneeId: emp2.id }).expect(200));
       expect(reassigned.assigneeId).toBe(emp2.id);
+      const audit = await apiGet(t.server, '/audit-logs').set('Cookie', admin.cookie).query({ entityType: 'Task', entityId: task.id }).expect(200);
+      expect(bodyOf<{ taskPeople: Record<string, string> }>(audit).taskPeople).toMatchObject({ [emp2.id]: emp2.name, [admin.id]: admin.name });
+      const labels = { assigneeName: emp2.name, assignedByName: admin.name, automaticAssignment: false };
+      expect(reassigned).toMatchObject(labels);
+      const list = await apiGet(t.server, '/tasks').set('Cookie', emp2.cookie).query({ limit: 100 }).expect(200);
+      expect(bodyOf<Page<TaskBody>>(list).items.find(row => row.id === task.id)).toMatchObject(labels);
+      const history = await apiGet(t.server, '/tasks/' + task.id + '/activity').set('Cookie', emp2.cookie).expect(200);
+      expect(bodyOf<Page<{ type: string }>>(history).items.find(item => item.type === 'ASSIGNED')).toMatchObject({ actorName: admin.name });
       await get(manager, task.id).expect(404);
       await get(emp1, task.id).expect(200);
       await get(emp2, task.id).expect(200);
